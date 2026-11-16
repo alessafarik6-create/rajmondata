@@ -130,6 +130,22 @@ import {
   inferAttendanceClockStateForDay,
   type AttendanceRow,
 } from "@/lib/employee-attendance";
+import {
+  EMPLOYEE_DIRECTORY_FILTER_LABELS,
+  canBrowseExtendedEmployeeDirectoryFilters,
+  canManageEmployeeDirectoryVisibility,
+  filterEmployeesForDirectoryList,
+  parseEmployeeIsVisibleInDirectory,
+  type EmployeeDirectoryListFilter,
+} from "@/lib/employee-directory-visibility";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 
 function releaseModalLocksAfterDismiss() {
   releaseDocumentModalLocksAfterTransition(320);
@@ -264,22 +280,99 @@ export default function EmployeesPage() {
   const [companySelfBankSaving, setCompanySelfBankSaving] = useState(false);
   const [companySelfDebtSaving, setCompanySelfDebtSaving] = useState(false);
   const [mobileSearch, setMobileSearch] = useState("");
-  const [mobileStatusFilter, setMobileStatusFilter] = useState<"all" | "active" | "inactive">("all");
+  const [desktopSearch, setDesktopSearch] = useState("");
+  const [directoryFilter, setDirectoryFilter] =
+    useState<EmployeeDirectoryListFilter>("active_visible");
+  const [selectedEmployeeIds, setSelectedEmployeeIds] = useState<Set<string>>(new Set());
+  const [bulkVisibilityBusy, setBulkVisibilityBusy] = useState(false);
 
   const employeesSafe = useMemo(() => (Array.isArray(employees) ? employees : []), [employees]);
 
-  const employeesMobileFiltered = useMemo(() => {
-    const q = mobileSearch.trim().toLowerCase();
-    return employeesSafe.filter((emp) => {
-      if (mobileStatusFilter === "active" && !emp.isActive) return false;
-      if (mobileStatusFilter === "inactive" && emp.isActive) return false;
-      if (!q) return true;
-      const fullName = `${String(emp.firstName ?? "")} ${String(emp.lastName ?? "")}`.toLowerCase();
-      const email = String(emp.email ?? "").toLowerCase();
-      const phone = String((emp as { phone?: unknown }).phone ?? "").toLowerCase();
-      return fullName.includes(q) || email.includes(q) || phone.includes(q);
+  const isCompanyOwner = useMemo(() => {
+    if (!companyDoc || !user?.uid) return false;
+    const c = companyDoc as Record<string, unknown>;
+    return c.ownerId === user.uid || c.ownerUserId === user.uid;
+  }, [companyDoc, user?.uid]);
+
+  const directoryViewer = useMemo(
+    () => ({
+      uid: user?.uid ?? "",
+      role: userRole,
+      isCompanyOwner,
+    }),
+    [user?.uid, userRole, isCompanyOwner]
+  );
+
+  const canManageVisibility = canManageEmployeeDirectoryVisibility(directoryViewer);
+  const showExtendedFilters = canBrowseExtendedEmployeeDirectoryFilters(
+    directoryViewer,
+    employeesSafe as { id?: string; isActive?: boolean; isVisible?: boolean; visibleToUserIds?: unknown }[]
+  );
+
+  const directoryEmployees = useMemo(() => {
+    const rows = employeesSafe.map((e) => ({
+      ...(e as Record<string, unknown>),
+      id: String((e as { id: string }).id),
+    }));
+    return filterEmployeesForDirectoryList({
+      employees: rows,
+      filter: directoryFilter,
+      viewer: directoryViewer,
+      ownEmployeeId: profile?.employeeId as string | undefined,
+      searchQuery: belowLg ? mobileSearch : desktopSearch,
     });
-  }, [employeesSafe, mobileSearch, mobileStatusFilter]);
+  }, [
+    employeesSafe,
+    directoryFilter,
+    directoryViewer,
+    profile?.employeeId,
+    mobileSearch,
+    desktopSearch,
+    belowLg,
+  ]);
+
+  const applyBulkDirectoryVisibility = async (visible: boolean) => {
+    if (!user || !canManageVisibility || selectedEmployeeIds.size === 0) return;
+    setBulkVisibilityBusy(true);
+    try {
+      const token = await user.getIdToken();
+      const res = await fetch("/api/company/employees/directory-visibility", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          employeeIds: [...selectedEmployeeIds],
+          action: visible ? "set_visible" : "set_hidden",
+        }),
+      });
+      const j = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!res.ok || !j.ok) throw new Error(j.error || "Hromadná úprava selhala.");
+      toast({
+        title: visible ? "Zaměstnanci zviditelněni" : "Zaměstnanci skryti",
+        description: `Upraveno ${selectedEmployeeIds.size} záznamů.`,
+      });
+      setSelectedEmployeeIds(new Set());
+    } catch (e) {
+      toast({
+        variant: "destructive",
+        title: "Viditelnost",
+        description: e instanceof Error ? e.message : "Chyba uložení.",
+      });
+    } finally {
+      setBulkVisibilityBusy(false);
+    }
+  };
+
+  const toggleSelectEmployee = (id: string, checked: boolean) => {
+    setSelectedEmployeeIds((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  };
 
   const inWorkMobileRows = useMemo(() => {
     const todayRows = (Array.isArray(attendanceTodayRaw) ? attendanceTodayRaw : []) as AttendanceRow[];
@@ -1219,47 +1312,53 @@ export default function EmployeesPage() {
                 className="h-9 border-slate-700 bg-slate-900 pl-9 text-slate-100 placeholder:text-slate-400"
               />
             </div>
-            <div className="flex gap-2">
-              <Button
-                type="button"
-                variant={mobileStatusFilter === "all" ? "default" : "outline"}
-                className={cn(
-                  "h-8 flex-1 text-xs",
-                  mobileStatusFilter === "all"
-                    ? "bg-orange-500 text-black hover:bg-orange-400"
-                    : "border-slate-700 bg-slate-900 text-slate-200"
-                )}
-                onClick={() => setMobileStatusFilter("all")}
-              >
-                Všichni
-              </Button>
-              <Button
-                type="button"
-                variant={mobileStatusFilter === "active" ? "default" : "outline"}
-                className={cn(
-                  "h-8 flex-1 text-xs",
-                  mobileStatusFilter === "active"
-                    ? "bg-emerald-500 text-black hover:bg-emerald-400"
-                    : "border-slate-700 bg-slate-900 text-slate-200"
-                )}
-                onClick={() => setMobileStatusFilter("active")}
-              >
-                Aktivní
-              </Button>
-              <Button
-                type="button"
-                variant={mobileStatusFilter === "inactive" ? "default" : "outline"}
-                className={cn(
-                  "h-8 flex-1 text-xs",
-                  mobileStatusFilter === "inactive"
-                    ? "bg-slate-600 text-white hover:bg-slate-500"
-                    : "border-slate-700 bg-slate-900 text-slate-200"
-                )}
-                onClick={() => setMobileStatusFilter("inactive")}
-              >
-                Neaktivní
-              </Button>
-            </div>
+            <Select
+              value={directoryFilter}
+              onValueChange={(v) => setDirectoryFilter(v as EmployeeDirectoryListFilter)}
+            >
+              <SelectTrigger className="h-9 border-slate-700 bg-slate-900 text-slate-100">
+                <SelectValue placeholder="Filtr" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="active_visible">
+                  {EMPLOYEE_DIRECTORY_FILTER_LABELS.active_visible}
+                </SelectItem>
+                {showExtendedFilters ? (
+                  <>
+                    <SelectItem value="all_available">
+                      {EMPLOYEE_DIRECTORY_FILTER_LABELS.all_available}
+                    </SelectItem>
+                    <SelectItem value="inactive">
+                      {EMPLOYEE_DIRECTORY_FILTER_LABELS.inactive}
+                    </SelectItem>
+                    <SelectItem value="hidden">{EMPLOYEE_DIRECTORY_FILTER_LABELS.hidden}</SelectItem>
+                  </>
+                ) : null}
+              </SelectContent>
+            </Select>
+            {canManageVisibility && selectedEmployeeIds.size > 0 ? (
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-8 text-xs"
+                  disabled={bulkVisibilityBusy}
+                  onClick={() => void applyBulkDirectoryVisibility(true)}
+                >
+                  Zviditelnit ({selectedEmployeeIds.size})
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-8 border-slate-600 text-xs text-slate-100"
+                  disabled={bulkVisibilityBusy}
+                  onClick={() => void applyBulkDirectoryVisibility(false)}
+                >
+                  Skrýt
+                </Button>
+              </div>
+            ) : null}
           </div>
 
           <div className="space-y-2">
@@ -1309,15 +1408,23 @@ export default function EmployeesPage() {
               <div className="flex items-center justify-center py-6">
                 <Loader2 className="h-5 w-5 animate-spin text-orange-400" />
               </div>
-            ) : employeesMobileFiltered.length === 0 ? (
+            ) : directoryEmployees.length === 0 ? (
               <p className="rounded-md border border-slate-700 bg-slate-900/60 px-3 py-3 text-sm text-slate-300">
                 Zatím nemáte žádné zaměstnance.
               </p>
             ) : (
               <div className="space-y-2">
-                {employeesMobileFiltered.map((emp) => (
+                {directoryEmployees.map((emp) => (
                   <div key={emp.id} className="rounded-md border border-slate-700 bg-slate-900/70 px-3 py-2.5">
                     <div className="flex items-start justify-between gap-2">
+                      {canManageVisibility ? (
+                        <Checkbox
+                          className="mt-1 border-slate-500"
+                          checked={selectedEmployeeIds.has(emp.id)}
+                          onCheckedChange={(c) => toggleSelectEmployee(emp.id, c === true)}
+                          aria-label="Vybrat zaměstnance"
+                        />
+                      ) : null}
                       <div className="flex min-w-0 items-start gap-2.5">
                         <Avatar className="h-8 w-8 border border-slate-700">
                           <AvatarImage
@@ -1331,7 +1438,7 @@ export default function EmployeesPage() {
                         </Avatar>
                         <div className="min-w-0">
                           <p className="truncate text-sm font-medium text-slate-100">
-                            {emp.firstName} {emp.lastName}
+                            {String(emp.firstName ?? "")} {String(emp.lastName ?? "")}
                           </p>
                           <p className="truncate text-[11px] text-slate-400">
                             {employeePortalRoleLabel(parseEmployeeOrgRole(emp as { role?: unknown }))}
@@ -1485,12 +1592,61 @@ export default function EmployeesPage() {
         <div className="p-3 sm:p-4 border-b bg-background/30 flex flex-col sm:flex-row gap-3 sm:gap-4 justify-between min-w-0">
           <div className="relative w-full max-w-full sm:max-w-md sm:w-80 min-w-0">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-            <Input placeholder="Hledat jméno nebo email..." className="pl-10 bg-background border-border" />
+            <Input
+              placeholder="Hledat jméno nebo email..."
+              className="pl-10 bg-background border-border"
+              value={desktopSearch}
+              onChange={(e) => setDesktopSearch(e.target.value)}
+            />
           </div>
           <div className="flex flex-wrap gap-2 shrink-0">
-            <Button variant="outline" size="sm" className="gap-2 min-h-10 sm:min-h-9 touch-manipulation">
-              <Filter className="w-4 h-4 shrink-0" /> Filtr
-            </Button>
+            <Select
+              value={directoryFilter}
+              onValueChange={(v) => setDirectoryFilter(v as EmployeeDirectoryListFilter)}
+            >
+              <SelectTrigger className="h-9 w-[220px] gap-2">
+                <Filter className="w-4 h-4 shrink-0 opacity-70" />
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="active_visible">
+                  {EMPLOYEE_DIRECTORY_FILTER_LABELS.active_visible}
+                </SelectItem>
+                {showExtendedFilters ? (
+                  <>
+                    <SelectItem value="all_available">
+                      {EMPLOYEE_DIRECTORY_FILTER_LABELS.all_available}
+                    </SelectItem>
+                    <SelectItem value="inactive">
+                      {EMPLOYEE_DIRECTORY_FILTER_LABELS.inactive}
+                    </SelectItem>
+                    <SelectItem value="hidden">{EMPLOYEE_DIRECTORY_FILTER_LABELS.hidden}</SelectItem>
+                  </>
+                ) : null}
+              </SelectContent>
+            </Select>
+            {canManageVisibility && selectedEmployeeIds.size > 0 ? (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={bulkVisibilityBusy}
+                  onClick={() => void applyBulkDirectoryVisibility(true)}
+                >
+                  Zviditelnit ({selectedEmployeeIds.size})
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={bulkVisibilityBusy}
+                  onClick={() => void applyBulkDirectoryVisibility(false)}
+                >
+                  Skrýt
+                </Button>
+              </>
+            ) : null}
             <Button variant="outline" size="sm" className="gap-2 min-h-10 sm:min-h-9 touch-manipulation">
               <Download className="w-4 h-4 shrink-0" /> Exportovat
             </Button>
@@ -1501,10 +1657,28 @@ export default function EmployeesPage() {
             <div className="flex items-center justify-center p-12">
               <Loader2 className="w-8 h-8 animate-spin text-primary" />
             </div>
-          ) : employees && employees.length > 0 ? (
+          ) : directoryEmployees.length > 0 ? (
             <Table className="min-w-[880px] w-full">
               <TableHeader>
                 <TableRow className="border-border hover:bg-transparent">
+                  {canManageVisibility ? (
+                    <TableHead className="w-10 pl-4">
+                      <Checkbox
+                        checked={
+                          directoryEmployees.length > 0 &&
+                          directoryEmployees.every((e) => selectedEmployeeIds.has(e.id))
+                        }
+                        onCheckedChange={(c) => {
+                          if (c === true) {
+                            setSelectedEmployeeIds(new Set(directoryEmployees.map((e) => e.id)));
+                          } else {
+                            setSelectedEmployeeIds(new Set());
+                          }
+                        }}
+                        aria-label="Vybrat vše"
+                      />
+                    </TableHead>
+                  ) : null}
                   <TableHead className="pl-6">Zaměstnanec</TableHead>
                   <TableHead>Role</TableHead>
                   <TableHead>Terminál</TableHead>
@@ -1515,8 +1689,17 @@ export default function EmployeesPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {employees.map((emp) => (
+                {directoryEmployees.map((emp) => (
                   <TableRow key={emp.id} className="border-border hover:bg-muted/30">
+                    {canManageVisibility ? (
+                      <TableCell className="pl-4">
+                        <Checkbox
+                          checked={selectedEmployeeIds.has(emp.id)}
+                          onCheckedChange={(c) => toggleSelectEmployee(emp.id, c === true)}
+                          aria-label="Vybrat řádek"
+                        />
+                      </TableCell>
+                    ) : null}
                     <TableCell className="pl-6 font-medium">
                       <div className="flex items-center gap-3">
                         <Avatar className="h-8 w-8 border border-slate-200">
@@ -1539,9 +1722,9 @@ export default function EmployeesPage() {
                             href={`/portal/employees/${encodeURIComponent(emp.id)}`}
                             className="hover:underline underline-offset-2"
                           >
-                            {emp.firstName} {emp.lastName}
+                            {String(emp.firstName ?? "")} {String(emp.lastName ?? "")}
                           </Link>
-                          <span className="text-xs text-muted-foreground font-normal">{emp.email}</span>
+                          <span className="text-xs text-muted-foreground font-normal">{String(emp.email ?? "")}</span>
                         </div>
                       </div>
                     </TableCell>
@@ -1603,9 +1786,16 @@ export default function EmployeesPage() {
                       </span>
                     </TableCell>
                     <TableCell>
-                      <Badge variant={emp.isActive ? 'default' : 'secondary'} className="capitalize">
-                        {emp.isActive ? 'Aktivní' : 'Neaktivní'}
-                      </Badge>
+                      <div className="flex flex-col gap-1">
+                        <Badge variant={emp.isActive ? 'default' : 'secondary'} className="capitalize w-fit">
+                          {emp.isActive ? 'Aktivní' : 'Neaktivní'}
+                        </Badge>
+                        {!parseEmployeeIsVisibleInDirectory(emp as { isActive?: boolean; isVisible?: boolean }) ? (
+                          <Badge variant="outline" className="w-fit text-[10px]">
+                            Skrytý v seznamu
+                          </Badge>
+                        ) : null}
+                      </div>
                     </TableCell>
                     <TableCell className="pr-6 text-right">
                       {canManage || canResetEmployeeAuthPassword ? (
@@ -1625,7 +1815,7 @@ export default function EmployeesPage() {
                                 <DropdownMenuLabel>Správa uživatele</DropdownMenuLabel>
                                 <DropdownMenuItem
                                   onSelect={() => {
-                                    void toggleEmployeeStatus(emp.id, emp.isActive);
+                                    void toggleEmployeeStatus(emp.id, emp.isActive === true);
                                   }}
                                 >
                                   <UserX className="w-4 h-4 mr-2" /> {emp.isActive ? 'Deaktivovat' : 'Aktivovat'}

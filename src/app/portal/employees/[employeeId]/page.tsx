@@ -115,6 +115,11 @@ import {
   type UnreadPhotoNoteIntervalHours,
 } from "@/lib/job-photo-comment-email-settings";
 import { EmployeeDocumentsSection } from "@/components/portal/EmployeeDocumentsSection";
+import { EmployeeDirectoryVisibilityPanel } from "@/components/employees/employee-directory-visibility-panel";
+import {
+  canManageEmployeeDirectoryVisibility,
+  canViewEmployeeInDirectory,
+} from "@/lib/employee-directory-visibility";
 import { EmployeeGenerateDocumentDialog } from "@/components/portal/EmployeeGenerateDocumentDialog";
 import {
   JOB_ROLE_ON_SITE_OPTIONS,
@@ -243,6 +248,36 @@ export default function EmployeeDetailPage() {
   }, [profile?.role, profile?.globalRoles]);
 
   const display = useMemo(() => employeeDisplayName(employeeDoc), [employeeDoc]);
+
+  const isCompanyOwner = useMemo(() => {
+    const c = company as Record<string, unknown> | null | undefined;
+    if (!c || !user?.uid) return false;
+    return c.ownerId === user.uid || c.ownerUserId === user.uid;
+  }, [company, user?.uid]);
+
+  const canViewProfile = useMemo(() => {
+    if (!employeeDoc || !user) return true;
+    return canViewEmployeeInDirectory(
+      {
+        id: employeeId,
+        isActive: employeeDoc.isActive as boolean | undefined,
+        isVisible: employeeDoc.isVisible as boolean | undefined,
+        visibleToUserIds: employeeDoc.visibleToUserIds,
+      },
+      {
+        uid: user.uid,
+        role: String(profile?.role ?? ""),
+        isCompanyOwner,
+      },
+      profile?.employeeId as string | undefined
+    );
+  }, [employeeDoc, user, employeeId, profile?.role, profile?.employeeId, isCompanyOwner]);
+
+  const canManageVisibility = canManageEmployeeDirectoryVisibility({
+    uid: user?.uid ?? "",
+    role: String(profile?.role ?? ""),
+    isCompanyOwner,
+  });
 
   const photoUrl = useMemo(() => {
     const e = employeeDoc as Record<string, unknown> | null | undefined;
@@ -1163,6 +1198,17 @@ export default function EmployeeDetailPage() {
     );
   }
 
+  if (!employeeLoading && employeeDoc && !canViewProfile) {
+    return (
+      <Alert variant="destructive" className="max-w-xl">
+        <AlertTitle>Přístup odepřen</AlertTitle>
+        <AlertDescription>
+          Tento zaměstnanec je ve výpisu skrytý a nemáte oprávnění zobrazit jeho profil.
+        </AlertDescription>
+      </Alert>
+    );
+  }
+
   const cardCls = cn(
     belowLg
       ? "rounded-2xl border border-white/10 bg-slate-900/95 text-slate-100 shadow-lg"
@@ -1489,6 +1535,21 @@ export default function EmployeeDetailPage() {
                   </div>
                 </div>
               )}
+            </CardContent>
+          </Card>
+          <Card className={cardCls}>
+            <CardHeader>
+              <CardTitle className={cardTitleCls}>Viditelnost v seznamu zaměstnanců</CardTitle>
+            </CardHeader>
+            <CardContent>
+              {employeeDoc ? (
+                <EmployeeDirectoryVisibilityPanel
+                  companyId={companyId}
+                  employeeId={employeeId}
+                  employee={employeeDoc}
+                  canManage={canManageVisibility}
+                />
+              ) : null}
             </CardContent>
           </Card>
         </TabsContent>

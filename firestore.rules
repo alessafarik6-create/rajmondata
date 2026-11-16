@@ -621,6 +621,46 @@ service cloud.firestore {
       return hasUser() && ownEmployeeId() != null && !isPrivileged();
     }
 
+    function employeeDirectoryRow(companyId, empId) {
+      return get(/databases/$(database)/documents/companies/$(companyId)/employees/$(empId)).data;
+    }
+
+    function employeeDirectoryIsActive(companyId, empId) {
+      let d = employeeDirectoryRow(companyId, empId);
+      return !('isActive' in d) || d.isActive == true;
+    }
+
+    function employeeDirectoryIsVisible(companyId, empId) {
+      let d = employeeDirectoryRow(companyId, empId);
+      if ('isVisible' in d) {
+        return d.isVisible == true;
+      }
+      return employeeDirectoryIsActive(companyId, empId);
+    }
+
+    /** Čtení profilu zaměstnance v adresáři — terminál má plný přístup. */
+    function employeeDirectoryReadAllowed(companyId, empId) {
+      if (terminalCompanyMatches(companyId)) {
+        return true;
+      }
+      if (isCompanyDocumentOwner(companyId)) {
+        return true;
+      }
+      if (userRole() in ['owner', 'admin']) {
+        return true;
+      }
+      if (empId == ownEmployeeId()) {
+        return true;
+      }
+      if (employeeDirectoryIsActive(companyId, empId) && employeeDirectoryIsVisible(companyId, empId)) {
+        return true;
+      }
+      let d = employeeDirectoryRow(companyId, empId);
+      return 'visibleToUserIds' in d &&
+        d.visibleToUserIds is list &&
+        request.auth.uid in d.visibleToUserIds;
+    }
+
     /** Zakázka pro výkaz práce — assignedWorklogJobIds nebo legacy assignedJobIds. */
     function jobAssignedForWorklog(companyId, jobId) {
       let empRef = /databases/$(database)/documents/companies/$(companyId)/employees/$(ownEmployeeId());
@@ -1012,7 +1052,7 @@ service cloud.firestore {
       }
 
       match /employees/{empId} {
-        allow read: if (signedIn() && sameCompany(companyId)) || terminalCompanyMatches(companyId);
+        allow read: if signedIn() && sameCompany(companyId) && employeeDirectoryReadAllowed(companyId, empId);
         allow write: if signedIn() && sameCompany(companyId) && canPrivilegedWrite();
 
         /** Hash PINu terminálu — pouze Admin SDK / API (klient nesmí číst ani zapisovat). */
