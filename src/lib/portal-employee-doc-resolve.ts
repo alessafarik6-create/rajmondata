@@ -6,6 +6,7 @@ import {
   callerIsOrgEmployeeSubject,
   syncUserProfileAfterEmployeePermissionsSave,
 } from "@/lib/portal-user-employee-link";
+import { employeeHasActiveOrgAccess } from "@/lib/employee-membership";
 
 export type ResolvedEmployeeRecord = {
   employeeId: string;
@@ -44,6 +45,7 @@ export async function resolveEmployeeRecordForCaller(
     if (!snap.exists) return null;
     const data = snap.data() as Record<string, unknown>;
     if (!docBelongsToCompany(data, companyId)) return null;
+    if (!employeeHasActiveOrgAccess(data)) return null;
     return { employeeId: snap.id, employeeDoc: data, source };
   };
 
@@ -57,9 +59,13 @@ export async function resolveEmployeeRecordForCaller(
       });
     }
     const doc = byAuth.docs[0]!;
+    const authData = doc.data() as Record<string, unknown>;
+    if (!employeeHasActiveOrgAccess(authData)) {
+      return null;
+    }
     const resolved: ResolvedEmployeeRecord = {
       employeeId: doc.id,
-      employeeDoc: doc.data() as Record<string, unknown>,
+      employeeDoc: authData,
       source: "employees.authUserId",
     };
     if (opts?.reconcileUserLink !== false) {

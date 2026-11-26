@@ -1,6 +1,7 @@
 /**
  * Viditelnost zaměstnanců v adresáři /portal/employees — oddělená od isActive a pracovních vazeb.
  */
+import { isEmployeeMembershipRemoved } from "@/lib/employee-membership";
 
 export type EmployeeDirectoryListFilter =
   | "active_visible"
@@ -110,6 +111,9 @@ export function filterEmployeesForDirectoryList(params: {
 }): Array<Record<string, unknown> & { id: string }> {
   const search = String(params.searchQuery ?? "").trim();
   return params.employees.filter((emp) => {
+    if (isEmployeeMembershipRemoved(emp)) {
+      return false;
+    }
     const rec: EmployeeDirectoryRecord = {
       id: emp.id,
       isActive: emp.isActive as boolean | null | undefined,

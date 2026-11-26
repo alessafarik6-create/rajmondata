@@ -581,8 +581,48 @@ service cloud.firestore {
       );
     }
 
+    function employeeMembershipRemovedData(data) {
+      return data != null && (
+        ('membershipStatus' in data && data.membershipStatus == 'removed') ||
+        ('isDeleted' in data && data.isDeleted == true)
+      );
+    }
+
+    /** Aktivní členství v organizaci — deaktivovaný / odstraněný zaměstnanec nemá přístup k datům firmy. */
+    function orgMembershipActive(companyId) {
+      if (!hasUser()) {
+        return false;
+      }
+      if (isSuperAdminFirebase()) {
+        return true;
+      }
+      if (isCompanyDocumentOwner(companyId)) {
+        return true;
+      }
+      let ur = userRole();
+      if (ur == 'customer') {
+        return true;
+      }
+      let eid = ownEmployeeId();
+      if (eid == null) {
+        return ur in ['owner', 'admin', 'manager', 'accountant'];
+      }
+      let empRef = /databases/$(database)/documents/companies/$(companyId)/employees/$(eid);
+      if (!exists(empRef)) {
+        return false;
+      }
+      let data = get(empRef).data;
+      if (employeeMembershipRemovedData(data)) {
+        return false;
+      }
+      if ('isActive' in data && data.isActive == false) {
+        return false;
+      }
+      return true;
+    }
+
     function sameCompany(companyId) {
-      return hasUser() && userCompanyId() == companyId;
+      return hasUser() && userCompanyId() == companyId && orgMembershipActive(companyId);
     }
 
     /** Firemní doklad s evidovanou částkou (ne čistá fotodokumentace bez částky). */
@@ -640,6 +680,15 @@ service cloud.firestore {
 
     /** Čtení profilu zaměstnance v adresáři — terminál má plný přístup. */
     function employeeDirectoryReadAllowed(companyId, empId) {
+      let empRef = /databases/$(database)/documents/companies/$(companyId)/employees/$(empId);
+      if (exists(empRef)) {
+        let empData = get(empRef).data;
+        if (employeeMembershipRemovedData(empData)) {
+          return isCompanyDocumentOwner(companyId) ||
+            userRole() in ['owner', 'admin'] ||
+            isSuperAdminFirebase();
+        }
+      }
       if (terminalCompanyMatches(companyId)) {
         return true;
       }

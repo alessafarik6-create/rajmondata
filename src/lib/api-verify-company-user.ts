@@ -1,41 +1,32 @@
 import type { Firestore } from "firebase-admin/firestore";
 import type { Auth } from "firebase-admin/auth";
+import { verifyCompanyBearer } from "@/lib/api-company-auth";
 
 export type VerifiedCompanyCaller = {
   uid: string;
   companyId: string;
   role: string;
+  employeeId?: string | null;
   globalRoles: string[];
   isSuperAdmin: boolean;
 };
 
 export async function verifyBearerAndLoadCaller(
-  auth: Auth,
-  db: Firestore,
+  _auth: Auth,
+  _db: Firestore,
   idToken: string
 ): Promise<VerifiedCompanyCaller | null> {
   if (!idToken) return null;
-  let uid: string;
-  try {
-    const decoded = await auth.verifyIdToken(idToken);
-    uid = decoded.uid;
-  } catch {
-    return null;
-  }
-  const snap = await db.collection("users").doc(uid).get();
-  const data = snap.data() as Record<string, unknown> | undefined;
-  if (!data) return null;
-  const companyId = String(data.companyId ?? "").trim();
-  const role = String(data.role ?? "");
-  const globalRoles = Array.isArray(data.globalRoles)
-    ? (data.globalRoles as string[])
-    : [];
-  const isSuperAdmin = globalRoles.includes("super_admin");
+  const result = await verifyCompanyBearer(`Bearer ${idToken}`);
+  if (!result.ok) return null;
+  const c = result.caller;
+  const isSuperAdmin = c.globalRoles.includes("super_admin");
   return {
-    uid,
-    companyId,
-    role,
-    globalRoles,
+    uid: c.uid,
+    companyId: c.companyId,
+    role: c.role,
+    employeeId: c.employeeId,
+    globalRoles: c.globalRoles,
     isSuperAdmin,
   };
 }

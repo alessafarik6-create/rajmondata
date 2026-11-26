@@ -77,6 +77,20 @@ export async function verifyCompanyBearer(
   );
   const caller = await applyPortalPreviewToCaller(db, baseCaller);
 
+  const companySnap = await db.collection("companies").doc(companyId).get();
+  const companyData = companySnap.exists
+    ? (companySnap.data() as Record<string, unknown>)
+    : null;
+  const { assertCallerHasActiveOrgMembership } = await import(
+    "@/lib/employee-org-membership-server"
+  );
+  const membership = await assertCallerHasActiveOrgMembership(db, caller, {
+    companyData,
+  });
+  if (!membership.ok) {
+    return { ok: false, status: membership.status, error: membership.error };
+  }
+
   const method = opts?.method;
   if (method) {
     const { httpMethodRequiresWrite } = await import("@/lib/portal-permissions-server");

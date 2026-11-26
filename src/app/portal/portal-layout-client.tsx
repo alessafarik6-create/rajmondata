@@ -42,6 +42,11 @@ import {
 import { PlatformAiBrandingProvider } from "@/contexts/platform-ai-branding-context";
 import { isBindableFirestoreInstance } from "@/lib/firestore-instance-guard";
 import {
+  employeeHasActiveOrgAccess,
+  isEmployeeMembershipRemoved,
+  ORG_ACCESS_ENDED_MESSAGE_CS,
+} from "@/lib/employee-membership";
+import {
   employeeHasReadAccessToPath,
   resolveEmployeePortalMenuItems,
 } from "@/lib/employee-portal-menu-resolver";
@@ -130,7 +135,8 @@ function PortalLayoutContent({ children }: { children: React.ReactNode }) {
       String(profile.employeeId)
     );
   }, [areServicesAvailable, firestore, companyId, profile?.employeeId]);
-  const { data: profileEmployeeRowById } = useDoc<Record<string, unknown>>(profileEmployeeRef);
+  const { data: profileEmployeeRowById, isLoading: profileEmployeeRowLoading } =
+    useDoc<Record<string, unknown>>(profileEmployeeRef);
 
   const profileEmployeeByAuthQuery = useMemoFirebase(() => {
     if (
@@ -253,6 +259,59 @@ function PortalLayoutContent({ children }: { children: React.ReactNode }) {
     company &&
     (company.isDeleted === true ||
       String(company.tenantStatus ?? "").toLowerCase() === "deleted");
+
+  const orgAccessEndedOnProfile =
+    String(profile?.orgAccessEndedReason ?? "").trim() === "employee_removed";
+
+  const orgMembershipEndedLive = useMemo(() => {
+    if (previewSession || isFirebaseSuperAdmin) return false;
+    if (user?.uid && companyOwnerUid && user.uid === companyOwnerUid) return false;
+    const privilegedRole = ["owner", "admin", "manager", "accountant"].includes(
+      String(profile?.role ?? "")
+    );
+    if (privilegedRole && !profile?.employeeId) return false;
+    if (profileEmployeeRow) {
+      return !employeeHasActiveOrgAccess(profileEmployeeRow);
+    }
+    if (
+      profile?.employeeId &&
+      profileEmployeeRef &&
+      !profileEmployeeRowLoading &&
+      profileEmployeeRowById === null
+    ) {
+      return true;
+    }
+    if (
+      profile?.employeeId &&
+      profileEmployeeRowById &&
+      isEmployeeMembershipRemoved(profileEmployeeRowById)
+    ) {
+      return true;
+    }
+    return false;
+  }, [
+    previewSession,
+    isFirebaseSuperAdmin,
+    user?.uid,
+    companyOwnerUid,
+    profile?.role,
+    profile?.employeeId,
+    profileEmployeeRow,
+    profileEmployeeRef,
+    profileEmployeeRowById,
+    profileEmployeeRowLoading,
+  ]);
+
+  useEffect(() => {
+    if (!orgMembershipEndedLive) return;
+    try {
+      sessionStorage.setItem("rajmondata_org_access_ended", "1");
+    } catch {
+      /* ignore */
+    }
+    void signOut(auth);
+    router.replace("/login?orgAccessEnded=1");
+  }, [orgMembershipEndedLive, auth, router]);
 
   /** Zákazník smí jen `/portal/customer/*` a sdílená oznámení — žádné firemní doklady, finance, interní zakázky. */
   const isCustomerAllowedBranchPath =
@@ -687,14 +746,21 @@ function PortalLayoutContent({ children }: { children: React.ReactNode }) {
       <div className="min-h-screen bg-background flex items-center justify-center p-4">
         <Alert variant="destructive" className="max-w-xl border-destructive/60">
           <AlertCircle className="h-4 w-4" />
-          <AlertTitle>Uživatel nemá přiřazenou firmu</AlertTitle>
+          <AlertTitle>
+            {orgAccessEndedOnProfile ? "Přístup do organizace ukončen" : "Uživatel nemá přiřazenou firmu"}
+          </AlertTitle>
           <AlertDescription>
-            V profilu chybí platné <code className="text-xs">companyId</code>. Kontaktujte administrátora nebo se
-            odhlaste a přihlaste znovu.
+            {orgAccessEndedOnProfile
+              ? ORG_ACCESS_ENDED_MESSAGE_CS
+              : "V profilu chybí platné companyId. Kontaktujte administrátora nebo se odhlaste a přihlaste znovu."}
           </AlertDescription>
         </Alert>
       </div>
     );
+  }
+
+  if (orgMembershipEndedLive) {
+    return spinner("Ukončování přístupu do organizace…");
   }
 
   if (companyBootstrapLoading) {

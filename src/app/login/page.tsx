@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useFirebase } from "@/firebase";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,6 +17,8 @@ import { Loader2, UserPlus, ShieldCheck } from "lucide-react";
 import { Logo } from "@/components/ui/logo";
 import { PLATFORM_NAME } from "@/lib/platform-brand";
 import Link from "next/link";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { ORG_ACCESS_ENDED_MESSAGE_CS } from "@/lib/employee-membership";
 import { PublicAuthMediaPanel } from "@/components/marketing/public-auth-media-panel";
 import { usePublicLandingConfig } from "@/lib/use-public-landing-config";
 import type { PlatformSeoHeroImage, PlatformSeoPromoVideo } from "@/lib/platform-seo-sanitize";
@@ -41,6 +43,20 @@ function isValidEmail(email: string): boolean {
 
 export default function LoginPage() {
   const { auth, firestore, areServicesAvailable, firebaseConfigError } = useFirebase();
+  const [orgAccessEnded, setOrgAccessEnded] = useState(false);
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (
+        params.get("orgAccessEnded") === "1" ||
+        sessionStorage.getItem("rajmondata_org_access_ended") === "1"
+      ) {
+        setOrgAccessEnded(true);
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
   const { toast } = useToast();
   const { data: landingCfg } = usePublicLandingConfig();
   const seo = landingCfg?.seo;
@@ -284,6 +300,12 @@ export default function LoginPage() {
 
           <form onSubmit={handleLogin}>
             <CardContent className="space-y-4 px-4 sm:px-6">
+              {orgAccessEnded ? (
+                <Alert className="border-amber-500/50 bg-amber-500/10 text-left">
+                  <AlertTitle>Přístup do organizace ukončen</AlertTitle>
+                  <AlertDescription>{ORG_ACCESS_ENDED_MESSAGE_CS}</AlertDescription>
+                </Alert>
+              ) : null}
               {firebaseConfigError ? (
                 <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
                   {firebaseConfigError}

@@ -34,7 +34,7 @@ import {
 import Link from "next/link";
 import { useIsBelowLg } from "@/hooks/use-mobile";
 import { useFirestore, useCollection, useMemoFirebase, useUser, useDoc } from '@/firebase';
-import { collection, doc, deleteDoc, updateDoc, serverTimestamp, query, where, limit } from 'firebase/firestore';
+import { collection, doc, updateDoc, serverTimestamp, query, where, limit } from 'firebase/firestore';
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import {
   parseAssignedWorklogJobIds,
@@ -1095,14 +1095,38 @@ export default function EmployeesPage() {
   };
 
   const deleteEmployee = async (employeeId: string) => {
-    if (!canManage || !companyId) return;
-    if (!confirm('Opravdu chcete tohoto zaměstnance odstranit?')) return;
+    if (!canManage || !companyId || !user) return;
+    if (
+      !confirm(
+        "Opravdu chcete ukončit přístup tohoto zaměstnance do organizace? Historická data zůstanou zachována."
+      )
+    ) {
+      return;
+    }
     try {
-      const docRef = doc(firestore, 'companies', companyId, 'employees', employeeId);
-      await deleteDoc(docRef);
-      toast({ title: "Zaměstnanec odstraněn" });
-    } catch (error) {
-      toast({ variant: "destructive", title: "Chyba při mazání" });
+      const idToken = await user.getIdToken();
+      const res = await fetch("/api/company/employees/remove", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ companyId, employeeId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(typeof data.error === "string" ? data.error : "Odebrání přístupu selhalo.");
+      }
+      toast({
+        title: "Přístup ukončen",
+        description:
+          typeof data.message === "string"
+            ? data.message
+            : "Zaměstnanec již nemá přístup do organizace.",
+      });
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : "Chyba při odebírání přístupu";
+      toast({ variant: "destructive", title: "Chyba", description: msg });
     }
   };
 
