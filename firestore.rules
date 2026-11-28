@@ -588,6 +588,16 @@ service cloud.firestore {
       );
     }
 
+    function employeeRecordAllowsOrgAccess(data) {
+      return data != null &&
+        !employeeMembershipRemovedData(data) &&
+        !('isActive' in data && data.isActive == false);
+    }
+
+    function employeeDocRef(companyId, empId) {
+      return /databases/$(database)/documents/companies/$(companyId)/employees/$(empId);
+    }
+
     /** Aktivní členství v organizaci — deaktivovaný / odstraněný zaměstnanec nemá přístup k datům firmy. */
     function orgMembershipActive(companyId) {
       if (!hasUser()) {
@@ -604,21 +614,26 @@ service cloud.firestore {
         return true;
       }
       let eid = ownEmployeeId();
+      if (eid != null) {
+        let empRef = employeeDocRef(companyId, eid);
+        if (exists(empRef)) {
+          return employeeRecordAllowsOrgAccess(get(empRef).data);
+        }
+      }
+      let uidEmpRef = employeeDocRef(companyId, request.auth.uid);
+      if (exists(uidEmpRef)) {
+        return employeeRecordAllowsOrgAccess(get(uidEmpRef).data);
+      }
       if (eid == null) {
-        return ur in ['owner', 'admin', 'manager', 'accountant'];
-      }
-      let empRef = /databases/$(database)/documents/companies/$(companyId)/employees/$(eid);
-      if (!exists(empRef)) {
+        if (ur in ['owner', 'admin', 'manager', 'accountant']) {
+          return true;
+        }
+        if (ur == 'employee') {
+          return true;
+        }
         return false;
       }
-      let data = get(empRef).data;
-      if (employeeMembershipRemovedData(data)) {
-        return false;
-      }
-      if ('isActive' in data && data.isActive == false) {
-        return false;
-      }
-      return true;
+      return false;
     }
 
     function sameCompany(companyId) {

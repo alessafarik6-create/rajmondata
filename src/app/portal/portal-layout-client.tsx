@@ -42,8 +42,7 @@ import {
 import { PlatformAiBrandingProvider } from "@/contexts/platform-ai-branding-context";
 import { isBindableFirestoreInstance } from "@/lib/firestore-instance-guard";
 import {
-  employeeHasActiveOrgAccess,
-  isEmployeeMembershipRemoved,
+  isConfirmedEmployeeAccessRevoked,
   ORG_ACCESS_ENDED_MESSAGE_CS,
 } from "@/lib/employee-membership";
 import {
@@ -135,15 +134,17 @@ function PortalLayoutContent({ children }: { children: React.ReactNode }) {
       String(profile.employeeId)
     );
   }, [areServicesAvailable, firestore, companyId, profile?.employeeId]);
-  const { data: profileEmployeeRowById, isLoading: profileEmployeeRowLoading } =
-    useDoc<Record<string, unknown>>(profileEmployeeRef);
+  const {
+    data: profileEmployeeRowById,
+    isLoading: profileEmployeeRowLoading,
+    error: profileEmployeeRowError,
+  } = useDoc<Record<string, unknown>>(profileEmployeeRef);
 
   const profileEmployeeByAuthQuery = useMemoFirebase(() => {
     if (
       !isBindableFirestoreInstance(areServicesAvailable, firestore) ||
       !companyId ||
-      !user?.uid ||
-      profile?.employeeId
+      !user?.uid
     ) {
       return null;
     }
@@ -152,11 +153,12 @@ function PortalLayoutContent({ children }: { children: React.ReactNode }) {
       where("authUserId", "==", user.uid),
       limit(1)
     );
-  }, [areServicesAvailable, firestore, companyId, user?.uid, profile?.employeeId]);
+  }, [areServicesAvailable, firestore, companyId, user?.uid]);
 
-  const { data: profileEmployeeByAuthRows } = useCollection<Record<string, unknown>>(
-    profileEmployeeByAuthQuery
-  );
+  const {
+    data: profileEmployeeByAuthRows,
+    isLoading: profileEmployeeByAuthLoading,
+  } = useCollection<Record<string, unknown>>(profileEmployeeByAuthQuery);
 
   const profileEmployeeRow = useMemo(() => {
     const byAuth = profileEmployeeByAuthRows?.[0];
@@ -263,47 +265,33 @@ function PortalLayoutContent({ children }: { children: React.ReactNode }) {
   const orgAccessEndedOnProfile =
     String(profile?.orgAccessEndedReason ?? "").trim() === "employee_removed";
 
-  const orgMembershipEndedLive = useMemo(() => {
+  const employeeMembershipResolving =
+    profileEmployeeRowLoading || profileEmployeeByAuthLoading;
+
+  const confirmedOrgAccessRevoked = useMemo(() => {
     if (previewSession || isFirebaseSuperAdmin) return false;
     if (user?.uid && companyOwnerUid && user.uid === companyOwnerUid) return false;
     const privilegedRole = ["owner", "admin", "manager", "accountant"].includes(
       String(profile?.role ?? "")
     );
-    if (privilegedRole && !profile?.employeeId) return false;
-    if (profileEmployeeRow) {
-      return !employeeHasActiveOrgAccess(profileEmployeeRow);
-    }
-    if (
-      profile?.employeeId &&
-      profileEmployeeRef &&
-      !profileEmployeeRowLoading &&
-      profileEmployeeRowById === null
-    ) {
-      return true;
-    }
-    if (
-      profile?.employeeId &&
-      profileEmployeeRowById &&
-      isEmployeeMembershipRemoved(profileEmployeeRowById)
-    ) {
-      return true;
-    }
-    return false;
+    if (privilegedRole) return false;
+    if (!isPortalEmployeeOnly) return false;
+    if (employeeMembershipResolving) return false;
+    if (!profileEmployeeRow) return false;
+    return isConfirmedEmployeeAccessRevoked(profileEmployeeRow);
   }, [
     previewSession,
     isFirebaseSuperAdmin,
     user?.uid,
     companyOwnerUid,
     profile?.role,
-    profile?.employeeId,
+    isPortalEmployeeOnly,
+    employeeMembershipResolving,
     profileEmployeeRow,
-    profileEmployeeRef,
-    profileEmployeeRowById,
-    profileEmployeeRowLoading,
   ]);
 
   useEffect(() => {
-    if (!orgMembershipEndedLive) return;
+    if (!confirmedOrgAccessRevoked) return;
     try {
       sessionStorage.setItem("rajmondata_org_access_ended", "1");
     } catch {
@@ -311,7 +299,7 @@ function PortalLayoutContent({ children }: { children: React.ReactNode }) {
     }
     void signOut(auth);
     router.replace("/login?orgAccessEnded=1");
-  }, [orgMembershipEndedLive, auth, router]);
+  }, [confirmedOrgAccessRevoked, auth, router]);
 
   /** Zákazník smí jen `/portal/customer/*` a sdílená oznámení — žádné firemní doklady, finance, interní zakázky. */
   const isCustomerAllowedBranchPath =
@@ -759,8 +747,32 @@ function PortalLayoutContent({ children }: { children: React.ReactNode }) {
     );
   }
 
-  if (orgMembershipEndedLive) {
+  if (confirmedOrgAccessRevoked) {
     return spinner("Ukončování přístupu do organizace…");
+  }
+
+  if (
+    isPortalEmployeeOnly &&
+    !employeeMembershipResolving &&
+    !profileEmployeeRow &&
+    !profileEmployeeRowError &&
+    profile?.employeeId
+  ) {
+    return (
+      <div className="min-h-screen bg-background flex flex-col items-center justify-center gap-4 p-4">
+        <Alert className="max-w-xl border-orange-400/60 bg-orange-50 text-orange-950 dark:bg-orange-950/20 dark:text-orange-50">
+          <AlertCircle className="h-4 w-4 text-orange-700 dark:text-orange-300" />
+          <AlertTitle>Profil zaměstnance se nepodařilo načíst</AlertTitle>
+          <AlertDescription className="text-orange-900 dark:text-orange-100">
+            Nepodařilo se ověřit vaše členství v organizaci. Zkuste obnovit stránku. Pokud problém
+            přetrvává, kontaktujte správce organizace.
+          </AlertDescription>
+        </Alert>
+        <Button type="button" variant="outline" onClick={() => window.location.reload()}>
+          Obnovit stránku
+        </Button>
+      </div>
+    );
   }
 
   if (companyBootstrapLoading) {

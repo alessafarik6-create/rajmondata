@@ -157,6 +157,12 @@ export default function LoginPage() {
         console.log("[LoginPage] Auto profile seed disabled — no ensureUserFirestoreDocument after login");
       }
 
+      try {
+        sessionStorage.removeItem("rajmondata_org_access_ended");
+      } catch {
+        /* ignore */
+      }
+
       toast({
         title: "Přihlášení úspěšné",
         description: `Vítejte zpět v ${PLATFORM_NAME}.`,
@@ -301,9 +307,13 @@ export default function LoginPage() {
           <form onSubmit={handleLogin}>
             <CardContent className="space-y-4 px-4 sm:px-6">
               {orgAccessEnded ? (
-                <Alert className="border-amber-500/50 bg-amber-500/10 text-left">
-                  <AlertTitle>Přístup do organizace ukončen</AlertTitle>
-                  <AlertDescription>{ORG_ACCESS_ENDED_MESSAGE_CS}</AlertDescription>
+                <Alert className="border-orange-400 bg-orange-100 text-left shadow-sm">
+                  <AlertTitle className="text-orange-950 font-semibold">
+                    Přístup do organizace ukončen
+                  </AlertTitle>
+                  <AlertDescription className="text-orange-900">
+                    {ORG_ACCESS_ENDED_MESSAGE_CS}
+                  </AlertDescription>
                 </Alert>
               ) : null}
               {firebaseConfigError ? (

@@ -61,6 +61,9 @@ export async function assertCallerHasActiveOrgMembership(
   }
 
   if (!employeeHasActiveOrgAccess(resolved.employeeDoc)) {
+    if (role === "owner" || role === "admin" || role === "manager" || role === "accountant") {
+      return { ok: true };
+    }
     return {
       ok: false,
       status: 403,

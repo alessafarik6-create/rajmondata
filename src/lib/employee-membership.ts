@@ -29,7 +29,29 @@ export function isEmployeeMembershipRemoved(
 export function employeeHasActiveOrgAccess(
   emp: Record<string, unknown> | null | undefined
 ): boolean {
+  if (!emp) return false;
   if (isEmployeeMembershipRemoved(emp)) return false;
-  if (emp?.isActive === false) return false;
+  if (emp.isActive === false) return false;
   return true;
+}
+
+/**
+ * Potvrzené ukončení přístupu — chybějící dokument / chyba načtení není „removed“.
+ * Použít pro klientské vyhazování uživatele z portálu.
+ */
+export function isConfirmedEmployeeAccessRevoked(
+  emp: Record<string, unknown> | null | undefined
+): boolean {
+  if (!emp) return false;
+  if (isEmployeeMembershipRemoved(emp)) return true;
+  if (emp.isActive === false) return true;
+  return false;
+}
+
+/** @deprecated alias pro zpětnou kompatibilitu testů serverové logiky */
+export function parseLegacyMissingEmployeeAsRemoved(
+  emp: Record<string, unknown> | null | undefined
+): EmployeeMembershipStatus {
+  if (!emp) return "removed";
+  return parseEmployeeMembershipStatus(emp);
 }
