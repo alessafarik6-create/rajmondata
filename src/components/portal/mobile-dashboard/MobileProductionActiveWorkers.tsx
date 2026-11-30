@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import Link from "next/link";
 import { ChevronRight, Factory, Loader2 } from "lucide-react";
 import { useUser } from "@/firebase";
@@ -28,12 +28,16 @@ export function MobileProductionActiveWorkers() {
   const vyrobaAccess = usePortalModuleAccess("vyroba");
   const employeesAccess = usePortalModuleAccess("employees");
 
-  const getToken = async () => {
-    if (!user) throw new Error("Nepřihlášen");
+  const getIdToken = useCallback(() => {
+    if (!user) return Promise.reject(new Error("Nepřihlášen"));
     return user.getIdToken();
-  };
+  }, [user]);
 
-  const { workers, loading, fetchedAt } = useProductionActiveWorkers(getToken, 20_000);
+  const { workers, loading, fetchedAt } = useProductionActiveWorkers(
+    user?.uid,
+    getIdToken,
+    20_000
+  );
   const [selected, setSelected] = useState<ActiveProductionWorkerRow | null>(null);
 
   const preview = useMemo(() => workers.slice(0, PREVIEW_COUNT), [workers]);

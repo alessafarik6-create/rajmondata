@@ -1,47 +1,24 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback } from "react";
 import { Loader2 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { formatDurationCs } from "@/lib/production-qr/format-duration-cs";
 import { VYROBA_CARD } from "@/lib/production-mobile-ui";
-
-type Worker = {
-  employeeName: string;
-  taskName: string;
-  jobName: string;
-  runningSeconds: number;
-};
+import type { User } from "firebase/auth";
+import { useProductionActiveWorkers } from "@/components/production/production-active-workers-dashboard";
 
 type Props = {
-  getToken: () => Promise<string>;
+  user: User | null | undefined;
 };
 
-export function ProductionActiveWorkersCard({ getToken }: Props) {
-  const [workers, setWorkers] = useState<Worker[]>([]);
-  const [loading, setLoading] = useState(true);
+export function ProductionActiveWorkersCard({ user }: Props) {
+  const getIdToken = useCallback(() => {
+    if (!user) return Promise.reject(new Error("Nepřihlášen"));
+    return user.getIdToken();
+  }, [user]);
 
-  useEffect(() => {
-    let cancelled = false;
-    const load = async () => {
-      try {
-        const token = await getToken();
-        const res = await fetch("/api/company/production/active-workers", {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        const data = await res.json();
-        if (!cancelled && data.ok) setWorkers(data.workers ?? []);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    };
-    void load();
-    const t = window.setInterval(() => void load(), 30_000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(t);
-    };
-  }, [getToken]);
+  const { workers, loading, status } = useProductionActiveWorkers(user?.uid, getIdToken, 30_000);
 
   if (loading) {
     return (
@@ -52,7 +29,7 @@ export function ProductionActiveWorkersCard({ getToken }: Props) {
       </Card>
     );
   }
-  if (workers.length === 0) return null;
+  if (status !== "ready" || workers.length === 0) return null;
 
   return (
     <Card className={VYROBA_CARD}>
@@ -62,9 +39,9 @@ export function ProductionActiveWorkersCard({ getToken }: Props) {
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-3">
-        {workers.map((w, i) => (
+        {workers.map((w) => (
           <div
-            key={i}
+            key={w.entryId}
             className="text-sm border-b border-border/60 pb-2 last:border-0 max-lg:border-slate-700"
           >
             <p className="font-medium text-slate-900 max-lg:text-slate-50">{w.employeeName}</p>

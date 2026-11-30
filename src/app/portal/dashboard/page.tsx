@@ -861,32 +861,6 @@ export default function CompanyDashboard() {
     return list.slice(0, 5);
   }, [importLeadsRows, importLeadOverlayByKey]);
 
-  useEffect(() => {
-    if (!showAdminDashboard || !companyId) return;
-    console.log("Loading dashboard data");
-  }, [showAdminDashboard, companyId]);
-
-  useEffect(() => {
-    if (!showAdminDashboard || isJobsLoading) return;
-    console.log("Jobs loaded");
-  }, [showAdminDashboard, isJobsLoading]);
-
-  useEffect(() => {
-    if (!showAdminDashboard || dailyReportsLoading || isJobsLoading) return;
-    console.log("Finance calculated");
-  }, [
-    showAdminDashboard,
-    dailyReportsLoading,
-    isJobsLoading,
-    paidToEmployeesCzk,
-    jobsAggregate.totalBudgetGrossKc,
-  ]);
-
-  useEffect(() => {
-    if (!showAdminDashboard || chatDashboardLoading) return;
-    console.log("Unread messages count", unreadEmployeeChatCount);
-  }, [showAdminDashboard, chatDashboardLoading, unreadEmployeeChatCount]);
-
   if (isUserLoading || profileOrCompanyLoading) {
     return (
       <div

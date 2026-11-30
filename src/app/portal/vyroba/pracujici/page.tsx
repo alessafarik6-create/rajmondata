@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, Factory, Loader2 } from "lucide-react";
 import { useUser } from "@/firebase";
@@ -11,6 +11,7 @@ import {
   useProductionActiveWorkers,
   liveProductionWorkedSeconds,
   liveTariffSeconds,
+  ProductionActiveWorkersErrorAlert,
   type ActiveProductionWorkerRow,
 } from "@/components/production/production-active-workers-dashboard";
 import { formatDurationCs } from "@/lib/production-qr/format-duration-cs";
@@ -38,11 +39,16 @@ function statusBadgeClass(status: ProductionQrDisplayStatus | undefined): string
 
 export default function ProductionWorkforcePage() {
   const { user } = useUser();
-  const getToken = async () => {
-    if (!user) throw new Error("Nepřihlášen");
+  const getIdToken = useCallback(() => {
+    if (!user) return Promise.reject(new Error("Nepřihlášen"));
     return user.getIdToken();
-  };
-  const { workers, loading, fetchedAt } = useProductionActiveWorkers(getToken, 15_000);
+  }, [user]);
+  const { workers, loading, status, errorMessage, fetchedAt, retry } = useProductionActiveWorkers(
+    user?.uid,
+    getIdToken,
+    15_000
+  );
+  const dataReady = status === "ready" || status === "empty";
 
   const [jobFilter, setJobFilter] = useState("");
   const [employeeFilter, setEmployeeFilter] = useState("");
@@ -72,12 +78,13 @@ export default function ProductionWorkforcePage() {
     return Array.from(map.entries());
   }, [filtered, fetchedAt]);
 
-  const activelyWorking = filtered.filter((w) => w.activelyWorking !== false && !w.isPaused).length;
-  const pausedCount = filtered.filter((w) => w.isPaused).length;
-  const totalWorkedSeconds = filtered.reduce(
-    (s, w) => s + liveProductionWorkedSeconds(w, fetchedAt),
-    0
-  );
+  const activelyWorking = dataReady
+    ? filtered.filter((w) => w.activelyWorking !== false && !w.isPaused).length
+    : null;
+  const pausedCount = dataReady ? filtered.filter((w) => w.isPaused).length : null;
+  const totalWorkedSeconds = dataReady
+    ? filtered.reduce((s, w) => s + liveProductionWorkedSeconds(w, fetchedAt), 0)
+    : null;
 
   return (
     <div className="mx-auto max-w-4xl space-y-4 p-4">
@@ -104,31 +111,42 @@ export default function ProductionWorkforcePage() {
             <Input placeholder="Filtr úkol" value={taskFilter} onChange={(e) => setTaskFilter(e.target.value)} />
           </div>
 
-          <p className="text-sm text-muted-foreground">
-            Ve výrobě: <strong>{filtered.length}</strong>
-            {" · "}
-            Aktivně pracuje: <strong className="text-emerald-700">{activelyWorking}</strong>
-            {" · "}
-            Pozastaveno: <strong className="text-amber-700">{pausedCount}</strong>
-            {" · "}
-            Součet odpracovaného QR času: <strong>{formatDurationCs(totalWorkedSeconds)}</strong>
-          </p>
+          {dataReady ? (
+            <p className="text-sm text-muted-foreground">
+              Ve výrobě: <strong>{filtered.length}</strong>
+              {" · "}
+              Aktivně pracuje: <strong className="text-emerald-700">{activelyWorking}</strong>
+              {" · "}
+              Pozastaveno: <strong className="text-amber-700">{pausedCount}</strong>
+              {" · "}
+              Součet odpracovaného QR času:{" "}
+              <strong>{formatDurationCs(totalWorkedSeconds ?? 0)}</strong>
+            </p>
+          ) : null}
+
+          <ProductionActiveWorkersErrorAlert
+            status={status}
+            message={errorMessage}
+            onRetry={retry}
+          />
 
           {loading ? (
             <div className="flex justify-center py-8">
               <Loader2 className="h-6 w-6 animate-spin" />
             </div>
-          ) : filtered.length === 0 ? (
-            <p className="text-sm text-muted-foreground">Žádné aktivní výrobní relace.</p>
-          ) : (
+          ) : status === "empty" ? (
+            <p className="text-sm text-muted-foreground">Žádný zaměstnanec právě nepracuje ve výrobě.</p>
+          ) : status === "ready" && filtered.length === 0 ? (
+            <p className="text-sm text-muted-foreground">Žádný záznam nevyhovuje zadaným filtrům.</p>
+          ) : status === "ready" ? (
             <ul className="space-y-3">
               {filtered.map((w) => (
                 <WorkerRow key={w.entryId} w={w} fetchedAt={fetchedAt} />
               ))}
             </ul>
-          )}
+          ) : null}
 
-          {byJob.length > 0 ? (
+          {dataReady && byJob.length > 0 ? (
             <div className="border-t pt-4 space-y-2">
               <p className="text-sm font-semibold">Podle zakázky</p>
               <ul className="text-sm space-y-1">

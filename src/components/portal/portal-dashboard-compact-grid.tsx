@@ -408,7 +408,8 @@ export function PortalDashboardCompactGrid(props: PortalDashboardCompactGridProp
           id: "productionActive",
           node: (
             <DashboardProductionActiveCompact
-              getToken={() => user.getIdToken()}
+              authUid={user.uid}
+              getIdToken={() => user.getIdToken()}
               refreshMs={20_000}
             />
           ),

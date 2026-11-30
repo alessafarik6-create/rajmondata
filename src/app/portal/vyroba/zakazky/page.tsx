@@ -172,7 +172,7 @@ export default function VyrobaZakazkyListPage() {
         </p>
       </div>
 
-      <ProductionActiveWorkersCard getToken={() => user.getIdToken()} />
+      <ProductionActiveWorkersCard user={user} />
 
       <Card className={CARD}>
         <CardHeader className="border-b border-slate-100">

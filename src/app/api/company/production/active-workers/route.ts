@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { Timestamp } from "firebase-admin/firestore";
 import { verifyCompanyBearer } from "@/lib/api-company-auth";
-import { userCanAccessProductionPortal } from "@/lib/warehouse-production-access";
+import { assertProductionPortalReadAccess } from "@/lib/production-portal-access-server";
 import { productionTasksCol, productionTimeEntriesCol } from "@/lib/production-qr/production-task-paths";
 import {
   loadPausedProductionQrSessions,
@@ -38,35 +38,23 @@ export type ActiveProductionWorkerApiRow = {
 };
 
 export async function GET(request: NextRequest) {
+  const startedMs = Date.now();
   const v = await verifyCompanyBearer(request.headers.get("authorization"));
   if (!v.ok) return NextResponse.json({ error: v.error }, { status: v.status });
 
-  let employeeRow: { canAccessProduction?: boolean } | null = null;
-  if (v.caller.employeeId) {
-    const es = await v.db
-      .collection("companies")
-      .doc(v.caller.companyId)
-      .collection("employees")
-      .doc(v.caller.employeeId)
-      .get();
-    if (es.exists) employeeRow = es.data() as { canAccessProduction?: boolean };
-  }
-  if (
-    !userCanAccessProductionPortal({
-      role: v.caller.role,
-      globalRoles: v.caller.globalRoles,
-      employeeRow,
-    })
-  ) {
-    return NextResponse.json({ error: "Nemáte přístup k modulu Výroba." }, { status: 403 });
+  const access = await assertProductionPortalReadAccess(v.db, v.caller);
+  if (!access.ok) {
+    return NextResponse.json({ error: access.error }, { status: access.status });
   }
 
+  const db = v.db;
   const todayIso = new Date().toISOString().split("T")[0]!;
   const now = Date.now();
+  const companyId = v.caller.companyId;
 
-  const openSegSnapPromise = v.db
+  const openSegSnapPromise = db
     .collection("companies")
-    .doc(v.caller.companyId)
+    .doc(companyId)
     .collection("work_segments")
     .where("date", "==", todayIso)
     .where("closed", "==", false)
@@ -74,8 +62,8 @@ export async function GET(request: NextRequest) {
     .get();
 
   const [activeSnap, pausedSessions, openSegSnap] = await Promise.all([
-    productionTimeEntriesCol(v.db, v.caller.companyId).where("endedAt", "==", null).limit(50).get(),
-    loadPausedProductionQrSessions(v.db, v.caller.companyId, todayIso),
+    productionTimeEntriesCol(db, companyId).where("endedAt", "==", null).limit(50).get(),
+    loadPausedProductionQrSessions(db, companyId, todayIso),
     openSegSnapPromise,
   ]);
 
@@ -96,7 +84,35 @@ export async function GET(request: NextRequest) {
     return Math.max(0, Math.round((now - startMs) / 1000));
   }
 
-  const rows: ActiveProductionWorkerApiRow[] = [];
+  const workedCache = new Map<string, Promise<number>>();
+
+  function workedSecondsKey(employeeId: string, jobId: string, taskId: string): string {
+    return `${employeeId}|${jobId}|${taskId}`;
+  }
+
+  function loadWorkedSeconds(employeeId: string, jobId: string, taskId: string): Promise<number> {
+    const key = workedSecondsKey(employeeId, jobId, taskId);
+    let p = workedCache.get(key);
+    if (!p) {
+      p = sumProductionWorkedSecondsForTask(db, companyId, employeeId, jobId, taskId, now);
+      workedCache.set(key, p);
+    }
+    return p;
+  }
+
+  const pendingRows: {
+    entryId: string;
+    employeeId: string;
+    jobId: string;
+    taskId: string;
+    startedAt: string | null;
+    isPaused: boolean;
+    activelyWorking: boolean;
+    qrStatus: ProductionQrDisplayStatus;
+    sessionStartedAt?: string | null;
+    session?: (typeof pausedSessions)[number];
+  }[] = [];
+
   const seenEmployees = new Set<string>();
 
   for (const doc of activeSnap.docs) {
@@ -106,128 +122,125 @@ export async function GET(request: NextRequest) {
     const taskId = String(d.productionTaskId ?? "");
     const startedAt =
       d.startedAt instanceof Timestamp ? d.startedAt.toDate().toISOString() : null;
-    const intervalSeconds =
-      d.startedAt instanceof Timestamp
-        ? Math.max(0, Math.round((now - d.startedAt.toMillis()) / 1000))
-        : 0;
 
-    const workedSeconds = await sumProductionWorkedSecondsForTask(
-      v.db,
-      v.caller.companyId,
-      employeeId,
-      jobId,
-      taskId,
-      now
-    );
-
-    const [empSnap, jobSnap, taskSnap] = await Promise.all([
-      employeeId
-        ? v.db.collection("companies").doc(v.caller.companyId).collection("employees").doc(employeeId).get()
-        : Promise.resolve(null),
-      jobId
-        ? v.db.collection("companies").doc(v.caller.companyId).collection("jobs").doc(jobId).get()
-        : Promise.resolve(null),
-      jobId && taskId
-        ? productionTasksCol(v.db, v.caller.companyId, jobId).doc(taskId).get()
-        : Promise.resolve(null),
-    ]);
-
-    const emp = empSnap?.exists ? (empSnap.data() as Record<string, unknown>) : {};
-    const job = jobSnap?.exists ? (jobSnap.data() as Record<string, unknown>) : {};
-    const task = taskSnap?.exists ? (taskSnap.data() as Record<string, unknown>) : {};
-
-    const seg = openSegments.get(employeeId) as TerminalActiveSegment | undefined;
-    const tariffRunningSeconds = tariffSecondsForEmployee(employeeId);
-
+    if (!employeeId) continue;
     seenEmployees.add(employeeId);
-    rows.push({
+    pendingRows.push({
       entryId: doc.id,
       employeeId,
-      employeeName:
-        `${String(emp.firstName ?? "")} ${String(emp.lastName ?? "")}`.trim() || employeeId,
       jobId,
-      jobName:
-        String(job.productionInternalLabel ?? job.name ?? "").trim() || jobId,
       taskId,
-      taskName: String(task.name ?? taskId),
       startedAt,
       sessionStartedAt: startedAt,
-      runningSeconds: workedSeconds,
-      qrStatus: "active",
-      qrStatusLabel: productionQrStatusLabelCs("active"),
-      activeTariffId: seg?.sourceType === "tariff" ? seg.tariffId ?? null : null,
-      activeTariffName: seg?.sourceType === "tariff" ? seg.displayName ?? null : null,
-      tariffRunningSeconds,
       isPaused: false,
       activelyWorking: true,
+      qrStatus: "active",
     });
   }
 
   for (const session of pausedSessions) {
     if (seenEmployees.has(session.employeeId)) continue;
-    const employeeId = session.employeeId;
-    const jobId = session.jobId;
-    const taskId = session.productionTaskId;
-
-    const workedSeconds = await sumProductionWorkedSecondsForTask(
-      v.db,
-      v.caller.companyId,
-      employeeId,
-      jobId,
-      taskId,
-      now
-    );
-
-    const [empSnap, jobSnap, taskSnap] = await Promise.all([
-      v.db.collection("companies").doc(v.caller.companyId).collection("employees").doc(employeeId).get(),
-      jobId
-        ? v.db.collection("companies").doc(v.caller.companyId).collection("jobs").doc(jobId).get()
-        : Promise.resolve(null),
-      jobId && taskId
-        ? productionTasksCol(v.db, v.caller.companyId, jobId).doc(taskId).get()
-        : Promise.resolve(null),
-    ]);
-
-    const emp = empSnap?.exists ? (empSnap.data() as Record<string, unknown>) : {};
-    const job = jobSnap?.exists ? (jobSnap.data() as Record<string, unknown>) : {};
-    const task = taskSnap?.exists ? (taskSnap.data() as Record<string, unknown>) : {};
-
-    const seg = openSegments.get(employeeId) as TerminalActiveSegment | undefined;
-    const tariffRunningSeconds = tariffSecondsForEmployee(employeeId);
-
-    const qrStatus = session.displayStatus;
-    rows.push({
-      entryId: `paused-${employeeId}`,
-      employeeId,
-      employeeName:
-        `${String(emp.firstName ?? "")} ${String(emp.lastName ?? "")}`.trim() || employeeId,
-      jobId,
-      jobName:
-        String(session.jobName ?? job.productionInternalLabel ?? job.name ?? "").trim() || jobId,
-      taskId,
-      taskName: String(session.taskName ?? task.name ?? taskId),
+    seenEmployees.add(session.employeeId);
+    pendingRows.push({
+      entryId: `paused-${session.employeeId}`,
+      employeeId: session.employeeId,
+      jobId: session.jobId,
+      taskId: session.productionTaskId,
       startedAt: session.sessionStartedAt ?? session.pausedAt ?? null,
       sessionStartedAt: session.sessionStartedAt ?? null,
-      runningSeconds: workedSeconds,
+      isPaused: true,
+      activelyWorking: false,
+      qrStatus: session.displayStatus,
+      session,
+    });
+  }
+
+  const employeeIds = [...new Set(pendingRows.map((r) => r.employeeId).filter(Boolean))];
+  const jobIds = [...new Set(pendingRows.map((r) => r.jobId).filter(Boolean))];
+
+  const empMap = new Map<string, Record<string, unknown>>();
+  await Promise.all(
+    employeeIds.map(async (id) => {
+      const snap = await db
+        .collection("companies")
+        .doc(companyId)
+        .collection("employees")
+        .doc(id)
+        .get();
+      if (snap.exists) empMap.set(id, snap.data() as Record<string, unknown>);
+    })
+  );
+
+  const jobMap = new Map<string, Record<string, unknown>>();
+  await Promise.all(
+    jobIds.map(async (jobId) => {
+      const snap = await db.collection("companies").doc(companyId).collection("jobs").doc(jobId).get();
+      if (snap.exists) jobMap.set(jobId, snap.data() as Record<string, unknown>);
+    })
+  );
+
+  const taskMap = new Map<string, Record<string, unknown>>();
+  const taskKeys = [
+    ...new Set(pendingRows.map((r) => (r.jobId && r.taskId ? `${r.jobId}|${r.taskId}` : "")).filter(Boolean)),
+  ];
+  await Promise.all(
+    taskKeys.map(async (key) => {
+      const [jobId, taskId] = key.split("|");
+      const snap = await productionTasksCol(db, companyId, jobId).doc(taskId).get();
+      if (snap.exists) taskMap.set(key, snap.data() as Record<string, unknown>);
+    })
+  );
+
+  const workedResults = await Promise.all(
+    pendingRows.map(async (row) => {
+      if (!row.jobId || !row.taskId) return 0;
+      return loadWorkedSeconds(row.employeeId, row.jobId, row.taskId);
+    })
+  );
+
+  const rows: ActiveProductionWorkerApiRow[] = pendingRows.map((row, idx) => {
+    const emp = empMap.get(row.employeeId) ?? {};
+    const job = row.jobId ? jobMap.get(row.jobId) ?? {} : {};
+    const taskKey = row.jobId && row.taskId ? `${row.jobId}|${row.taskId}` : "";
+    const task = taskKey ? taskMap.get(taskKey) ?? {} : {};
+    const seg = openSegments.get(row.employeeId) as TerminalActiveSegment | undefined;
+    const tariffRunningSeconds = tariffSecondsForEmployee(row.employeeId);
+    const session = row.session;
+    const qrStatus = row.qrStatus;
+
+    return {
+      entryId: row.entryId,
+      employeeId: row.employeeId,
+      employeeName:
+        `${String(emp.firstName ?? "")} ${String(emp.lastName ?? "")}`.trim() || row.employeeId,
+      jobId: row.jobId,
+      jobName: String(
+        session?.jobName ?? job.productionInternalLabel ?? job.name ?? row.jobId
+      ).trim() || row.jobId,
+      taskId: row.taskId,
+      taskName: String(session?.taskName ?? task.name ?? row.taskId),
+      startedAt: row.startedAt,
+      sessionStartedAt: row.sessionStartedAt ?? row.startedAt,
+      runningSeconds: workedResults[idx] ?? 0,
       qrStatus,
       qrStatusLabel: productionQrStatusLabelCs(qrStatus),
       activeTariffId:
         seg?.sourceType === "tariff"
-          ? seg.tariffId ?? session.pauseTariffId ?? null
-          : session.pauseTariffId ?? null,
+          ? seg.tariffId ?? session?.pauseTariffId ?? null
+          : session?.pauseTariffId ?? null,
       activeTariffName:
         seg?.sourceType === "tariff"
-          ? seg.displayName ?? session.pauseTariffName ?? null
-          : session.pauseTariffName ?? null,
+          ? seg.displayName ?? session?.pauseTariffName ?? null
+          : session?.pauseTariffName ?? null,
       tariffRunningSeconds,
-      isPaused: true,
-      activelyWorking: false,
-    });
-    seenEmployees.add(employeeId);
-  }
+      isPaused: row.isPaused,
+      activelyWorking: row.activelyWorking,
+    };
+  });
 
   const activelyWorkingCount = rows.filter((r) => r.activelyWorking).length;
   const pausedCount = rows.filter((r) => r.isPaused).length;
+  const durationMs = Date.now() - startedMs;
 
   return NextResponse.json({
     ok: true,
@@ -237,5 +250,6 @@ export async function GET(request: NextRequest) {
       activelyWorking: activelyWorkingCount,
       paused: pausedCount,
     },
+    meta: { durationMs },
   });
 }
