@@ -95,6 +95,8 @@ import { Button } from "@/components/ui/button";
 import { usePortalPermissionsOptional } from "@/contexts/portal-permissions-context";
 import { BankDashboardWidget } from "@/components/bank/bank-dashboard-widget";
 import { SetupProgressCard } from "@/components/ai-tutor/setup-progress-card";
+import { FirestorePermissionError } from "@/firebase/errors";
+import { toast } from "@/hooks/use-toast";
 
 const DASHBOARD_LEADS_POLL_MS = 60_000;
 
@@ -184,6 +186,12 @@ export default function CompanyDashboard() {
   const { user, isUserLoading } = useUser();
   const router = useRouter();
   const firestore = useFirestore();
+  const [jobsFallback, setJobsFallback] = useState<{
+    uid: string;
+    companyId: string;
+    sourceError: Error;
+    jobs: JobData[];
+  } | null>(null);
   const [meetingRecordOpen, setMeetingRecordOpen] = useState(false);
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
   const platformCatalog = useMergedPlatformModuleCatalog();
@@ -375,7 +383,41 @@ export default function CompanyDashboard() {
     data: allJobsRaw,
     isLoading: isJobsLoading,
     error: jobsError,
-  } = useCollection(jobsQuery);
+  } = useCollection(jobsQuery, { suppressGlobalPermissionError: showAdminDashboard });
+
+  useEffect(() => {
+    if (!(jobsError instanceof FirestorePermissionError) || !showAdminDashboard || !user || !companyId) {
+      return;
+    }
+
+    const abort = new AbortController();
+    const currentUser = user;
+    const currentCompanyId = companyId;
+    const sourceError = jobsError;
+    async function loadJobs() {
+      const token = await currentUser.getIdToken();
+      if (abort.signal.aborted) return;
+      const response = await fetch("/api/company/jobs/dashboard", {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: abort.signal,
+      });
+      if (!response.ok) throw new Error(`Načtení zakázek selhalo (${response.status}).`);
+      const result = await response.json() as { companyId?: string; jobs?: JobData[] };
+      if (abort.signal.aborted) return;
+      if (result.companyId !== currentCompanyId || !Array.isArray(result.jobs)) {
+        throw new Error("Odpověď neobsahuje zakázky přihlášené organizace.");
+      }
+      setJobsFallback({ uid: currentUser.uid, companyId: currentCompanyId, sourceError, jobs: result.jobs });
+    }
+
+    void loadJobs().catch((error: unknown) => {
+      if (abort.signal.aborted) return;
+      console.warn("[dashboard jobs]", error);
+      toast({ title: "Zakázky se nepodařilo načíst", variant: "destructive" });
+    });
+    return () => abort.abort();
+  }, [jobsError, showAdminDashboard, user, companyId]);
+
   const { data: customersRaw } = useCollection(customersQuery);
   const {
     data: financeRowsRaw,
@@ -500,9 +542,10 @@ export default function CompanyDashboard() {
     [firestore, companyId, user?.uid]
   );
 
-  const typedJobs: JobData[] = Array.isArray(allJobsRaw)
-    ? (allJobsRaw as JobData[])
-    : [];
+  const fallbackJobs = showAdminDashboard && jobsFallback &&
+    jobsFallback.sourceError === jobsError && jobsFallback.uid === user?.uid &&
+    jobsFallback.companyId === companyId ? jobsFallback.jobs : null;
+  const typedJobs: JobData[] = fallbackJobs ?? (allJobsRaw as JobData[] | null) ?? [];
 
   const customersById = useMemo(() => {
     const map = new Map<string, Record<string, unknown>>();

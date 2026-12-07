@@ -44,6 +44,9 @@ export async function verifyCompanyBearer(
   let uid: string;
   try {
     const decoded = await auth.verifyIdToken(idToken);
+    if (opts?.requireNonAnonymous && decoded.firebase.sign_in_provider === "anonymous") {
+      return { ok: false, status: 403, error: "Je vyžadováno přihlášení k firemnímu účtu." };
+    }
     uid = decoded.uid;
   } catch {
     return { ok: false, status: 401, error: "Neplatný token." };
@@ -141,6 +144,7 @@ export function jobSnapData(snap: DocumentSnapshot): Record<string, unknown> | n
 
 export type VerifyCompanyBearerWithPortalOptions = {
   moduleId?: import("@/lib/portal-permissions").PortalModuleId | null;
+  requireNonAnonymous?: boolean;
   method?: string;
   pathname?: string;
 };
@@ -158,6 +162,7 @@ export async function verifyCompanyBearerWithPortalAccess(
   | { ok: false; status: number; error: string }
 > {
   const base = await verifyCompanyBearer(authHeader, {
+    requireNonAnonymous: opts?.requireNonAnonymous,
     method: opts?.method,
     pathname: opts?.pathname,
   });
