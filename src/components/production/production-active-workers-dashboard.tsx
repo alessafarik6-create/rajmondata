@@ -56,95 +56,85 @@ export function useProductionActiveWorkers(
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [fetchedAt, setFetchedAt] = useState(0);
   const [, tick] = useState(0);
-  const pollingBlockedRef = useRef(false);
+  const tokenRef = useRef(getIdToken);
+  useEffect(() => { tokenRef.current = getIdToken; }, [getIdToken]);
+  const retryRef = useRef<() => void>(() => {});
 
   useEffect(() => {
-    const tickId = window.setInterval(() => tick((n) => n + 1), 1000);
-    return () => window.clearInterval(tickId);
+    const id = window.setInterval(() => tick((n) => n + 1), 1000);
+    return () => window.clearInterval(id);
   }, []);
 
-  const load = useCallback(async () => {
-    if (!authUid) {
-      setStatus("idle");
-      return;
-    }
-    if (pollingBlockedRef.current) return;
-
-    setStatus((s) => (s === "ready" || s === "empty" ? s : "loading"));
-
-    try {
-      const token = await getIdToken();
-      const res = await fetch("/api/company/production/active-workers", {
-        headers: { Authorization: `Bearer ${token}` },
-        cache: "no-store",
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        workers?: ActiveProductionWorkerRow[];
-        error?: string;
-      };
-
-      if (res.status === 403) {
-        pollingBlockedRef.current = true;
-        setWorkers([]);
-        setErrorMessage(
-          typeof data.error === "string" ? data.error : "Nemáte přístup k modulu Výroba."
-        );
-        setStatus("forbidden");
-        return;
-      }
-
-      if (!res.ok || data.ok !== true) {
-        setErrorMessage(
-          typeof data.error === "string" ? data.error : "Nepodařilo se načíst aktivní výrobu."
-        );
-        setStatus("error");
-        return;
-      }
-
-      const list = Array.isArray(data.workers) ? data.workers : [];
-      setWorkers(list);
-      setFetchedAt(Date.now());
-      setErrorMessage(null);
-      setStatus(list.length > 0 ? "ready" : "empty");
-    } catch {
-      setErrorMessage("Nepodařilo se načíst aktivní výrobu. Zkontrolujte připojení.");
-      setStatus("error");
-    }
-  }, [authUid, getIdToken]);
-
   useEffect(() => {
-    if (!authUid) {
-      setStatus("idle");
-      setWorkers([]);
-      return;
-    }
-    pollingBlockedRef.current = false;
-    setStatus("loading");
+    let disposed = false;
+    let blocked = false;
+    let pending = false;
+    let controller: AbortController | undefined;
+    setWorkers([]);
+    setFetchedAt(0);
+    setErrorMessage(null);
+    setStatus(authUid ? "loading" : "idle");
+    if (!authUid) return;
+
+    const load = async () => {
+      if (disposed || blocked || pending) return;
+      pending = true;
+      controller = new AbortController();
+      const signal = controller.signal;
+      const timeout = window.setTimeout(() => controller?.abort(), 15000);
+      try {
+        const token = await tokenRef.current();
+        if (disposed || signal.aborted) throw new Error("Timeout");
+        const res = await fetch("/api/company/production/active-workers", {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: "no-store",
+          signal,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (disposed) return;
+        if (res.status === 401 || res.status === 403) {
+          blocked = true;
+          setWorkers([]);
+          setFetchedAt(0);
+          setErrorMessage(data.error || "Nemáte přístup k modulu Výroba.");
+          setStatus("forbidden");
+          return;
+        }
+        if (!res.ok || data.ok !== true || !Array.isArray(data.workers)) {
+          throw new Error("Nepodařilo se načíst aktivní výrobu.");
+        }
+        setWorkers(data.workers);
+        setFetchedAt(Date.now());
+        setErrorMessage(null);
+        setStatus(data.workers.length ? "ready" : "empty");
+      } catch {
+        if (!disposed) {
+          setErrorMessage("Nepodařilo se aktualizovat výrobu. Zkuste to znovu.");
+          setStatus("error");
+        }
+      } finally {
+        window.clearTimeout(timeout);
+        pending = false;
+      }
+    };
+    retryRef.current = () => { blocked = false; void load(); };
     void load();
-
-    const intervalId = window.setInterval(() => {
-      if (document.visibilityState === "visible") void load();
-    }, refreshMs);
-
-    const onVis = () => {
+    const refresh = () => {
       if (document.visibilityState === "visible") void load();
     };
-    document.addEventListener("visibilitychange", onVis);
-
+    const interval = window.setInterval(refresh, refreshMs);
+    document.addEventListener("visibilitychange", refresh);
     return () => {
-      window.clearInterval(intervalId);
-      document.removeEventListener("visibilitychange", onVis);
+      disposed = true;
+      controller?.abort();
+      retryRef.current = () => {};
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", refresh);
     };
-  }, [authUid, refreshMs, load]);
+  }, [authUid, refreshMs]);
 
   const loading = status === "loading" || status === "idle";
-
-  const retry = useCallback(() => {
-    pollingBlockedRef.current = false;
-    setStatus("loading");
-    void load();
-  }, [load]);
+  const retry = useCallback(() => retryRef.current(), []);
 
   return { workers, loading, status, errorMessage, fetchedAt, retry };
 }
@@ -188,7 +178,7 @@ export function DashboardProductionActiveCompact(props: Props) {
     >
       {loading ? (
         <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
-      ) : status === "forbidden" || status === "error" ? (
+      ) : status === "forbidden" || (status === "error" && workers.length === 0) ? (
         <p className="text-xs text-muted-foreground">{errorMessage ?? "Chyba načtení."}</p>
       ) : workers.length === 0 ? (
         <p className="text-xs text-muted-foreground">Nikdo právě neeviduje QR výrobu.</p>
@@ -214,6 +204,9 @@ export function DashboardProductionActiveCompact(props: Props) {
         </ul>
       )}
       {status === "error" ? (
+        <p className="mt-1 text-xs text-muted-foreground">{errorMessage}</p>
+      ) : null}
+      {status === "error" || status === "forbidden" ? (
         <Button type="button" variant="outline" size="sm" className="mt-2 h-7 text-xs" onClick={retry}>
           Zkusit znovu
         </Button>
