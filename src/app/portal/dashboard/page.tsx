@@ -363,7 +363,7 @@ export default function CompanyDashboard() {
     return collection(firestore, "companies", companyId, "import_lead_overlays");
   }, [firestore, companyId, showAdminDashboard]);
 
-  const { data: employeesRaw } = useCollection(employeesQuery);
+  const { data: employeesRaw, isLoading: employeesLoading, error: employeesError } = useCollection(employeesQuery);
   /** useCollection vrací `null` při načítání/chybě — default `= []` se na null nevztahuje. */
   const employees = employeesRaw ?? [];
   const activeEmployeeCount = useMemo(
@@ -392,6 +392,7 @@ export default function CompanyDashboard() {
   const {
     data: attendanceTodayRaw,
     isLoading: attendanceTodayLoading,
+    error: attendanceTodayError,
   } = useCollection(attendanceTodayForDashboardQuery);
   const { data: pendingDocumentsRaw } = useCollection(pendingDocumentsQuery);
   const { data: customerActivitiesRaw } = useCollection(customerActivitiesQuery);
@@ -1212,7 +1213,7 @@ export default function CompanyDashboard() {
                 employees={employees as Record<string, unknown>[] | undefined}
                 attendanceTodayRows={attendanceTodayRows as AttendanceRow[]}
                 openWorkSegmentRows={openWorkSegmentsRaw ?? []}
-                attendanceLoading={attendanceTodayLoading || openWorkSegmentsLoading}
+                attendanceLoading={employeesLoading || attendanceTodayLoading || openWorkSegmentsLoading || employeesRaw == null || attendanceTodayRaw == null || Boolean(employeesError || attendanceTodayError)}
                 customerActivities={customerActivitiesUnresolved as DashboardActivityRow[]}
                 employeeActivities={employeeActivitiesUnresolved as DashboardActivityRow[]}
                 unreadChatCount={unreadEmployeeChatCount}
