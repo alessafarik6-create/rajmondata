@@ -1,19 +1,19 @@
-import { SignJWT, jwtVerify } from "jose";
+import { SignJWT } from "jose";
 import { cookies } from "next/headers";
 import type { NextResponse } from "next/server";
 
-const COOKIE_NAME = "superadmin_session";
-const JWT_SECRET_VALUE =
-  process.env.SUPERADMIN_JWT_SECRET || "superadmin-secret-change-in-production";
-const JWT_SECRET = new TextEncoder().encode(JWT_SECRET_VALUE);
-const JWT_ISSUER = "rajmondata-superadmin";
-const JWT_AUDIENCE = "rajmondata-admin";
-const COOKIE_MAX_AGE = 60 * 60 * 24; // 24 hours
+import {
+  SUPERADMIN_COOKIE_NAME as COOKIE_NAME,
+  JWT_ISSUER,
+  JWT_AUDIENCE,
+  getSuperadminSigningKey,
+  verifySessionToken,
+  type SuperadminSession,
+} from "./superadmin-auth-edge";
 
-export interface SuperadminSession {
-  username: string;
-  role: string;
-}
+export type { SuperadminSession } from "./superadmin-auth-edge";
+
+const COOKIE_MAX_AGE = 60 * 60 * 24;
 
 function getCookieOptions() {
   // Mobile browsers can be stricter with `SameSite=None` (requires `Secure`),
@@ -46,6 +46,9 @@ function getClearCookieOptions() {
 export async function createSession(
   payload: SuperadminSession
 ): Promise<string> {
+  const key = getSuperadminSigningKey();
+  if (!key) throw new Error("SUPERADMIN_JWT_SECRET is missing or invalid");
+
   return new SignJWT({
     username: payload.username,
     role: payload.role,
@@ -55,29 +58,7 @@ export async function createSession(
     .setAudience(JWT_AUDIENCE)
     .setIssuedAt()
     .setExpirationTime(`${COOKIE_MAX_AGE}s`)
-    .sign(JWT_SECRET);
-}
-
-export async function verifySession(
-  token: string
-): Promise<SuperadminSession | null> {
-  try {
-    const { payload } = await jwtVerify(token, JWT_SECRET, {
-      issuer: JWT_ISSUER,
-      audience: JWT_AUDIENCE,
-    });
-
-    const username = String(payload.username ?? "").trim();
-    const role = String(payload.role ?? "").trim();
-
-    if (!username || !role) {
-      return null;
-    }
-
-    return { username, role };
-  } catch {
-    return null;
-  }
+    .sign(key);
 }
 
 export async function getSessionFromCookie(): Promise<SuperadminSession | null> {
@@ -88,7 +69,7 @@ export async function getSessionFromCookie(): Promise<SuperadminSession | null> 
     return null;
   }
 
-  return verifySession(token);
+  return verifySessionToken(token);
 }
 
 type CookieSetterResponse = Pick<NextResponse, "cookies">;

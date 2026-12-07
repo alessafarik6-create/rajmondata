@@ -1,0 +1,86 @@
+import assert from "node:assert/strict";
+import { initializeApp, deleteApp } from "firebase/app";
+import { connectFirestoreEmulator, getFirestore, doc, getDoc, setDoc, updateDoc, writeBatch, terminate } from "firebase/firestore";
+import { initializeApp as initializeAdmin, deleteApp as deleteAdmin } from "firebase-admin/app";
+import { getFirestore as adminFirestore } from "firebase-admin/firestore";
+
+const projectId = "demo-portal-review";
+assert.match(process.env.FIRESTORE_EMULATOR_HOST ?? "", /^127\.0\.0\.1:/);
+const admin = initializeAdmin({ projectId });
+const db = adminFirestore(admin);
+const apps = [];
+const clients = [];
+const [host, port] = process.env.FIRESTORE_EMULATOR_HOST.split(":");
+
+function client(uid, provider = "password") {
+  const app = initializeApp({ projectId }, uid ?? "public");
+  const firestore = getFirestore(app);
+  const options = uid ? { mockUserToken: { sub: uid, firebase: { sign_in_provider: provider } } } : {};
+  connectFirestoreEmulator(firestore, host, Number(port), options);
+  apps.push(app);
+  clients.push(firestore);
+  return firestore;
+}
+
+async function denied(operation) {
+  await assert.rejects(operation, (error) => error.code === "permission-denied");
+}
+
+try {
+  const fixtures = {
+    "users/owner-a": { uid: "owner-a", id: "owner-a", role: "owner", companyId: "a", globalRoles: [] },
+    "users/worker-a": { uid: "worker-a", id: "worker-a", role: "employee", companyId: "a", employeeId: "worker-a", globalRoles: [] },
+    "users/anon-a": { id: "anon-a", role: "owner", companyId: "a", globalRoles: [] },
+    "companies/a": { id: "a", ownerId: "owner-a", ownerUserId: "owner-a", isActive: true },
+    "companies/a/customers/sample": { name: "Fixture" },
+    "companies/a/employees/worker-a": { isActive: true },
+    "companies/a/employees/worker-a/private/settings": { test: true },
+    "companies/a/email_accounts/sample/private/settings": { test: true },
+    "companies/b": { id: "b", ownerId: "owner-b", ownerUserId: "owner-b", isActive: true },
+    "společnosti/a": { id: "a", ownerId: "owner-a", ownerUserId: "owner-a", isActive: true },
+    "společnosti/b": { id: "b", ownerId: "owner-b", ownerUserId: "owner-b", isActive: true },
+    "superadmins/sample": { fixture: true },
+  };
+  await Promise.all(Object.entries(fixtures).map(([path, value]) => db.doc(path).set(value)));
+  const owner = client("owner-a");
+  const worker = client("worker-a");
+  const publicClient = client();
+  const anonymous = client("anon-a", "anonymous");
+  await denied(getDoc(doc(publicClient, "companies/a")));
+  await denied(getDoc(doc(anonymous, "companies/a")));
+  await denied(getDoc(doc(owner, "companies/b")));
+  await denied(getDoc(doc(owner, "společnosti/b")));
+  await denied(getDoc(doc(owner, "superadmins/sample")));
+  await denied(updateDoc(doc(worker, "users/worker-a"), { role: "admin" }));
+  await denied(updateDoc(doc(worker, "users/worker-a"), { companyId: "b" }));
+  await denied(updateDoc(doc(owner, "companies/a"), { isActive: false }));
+  await denied(updateDoc(doc(owner, "společnosti/a"), { ownerId: "worker-a" }));
+  assert.equal((await getDoc(doc(owner, "companies/a"))).data().id, "a");
+  assert.equal((await getDoc(doc(owner, "společnosti/a"))).data().id, "a");
+  await updateDoc(doc(owner, "companies/a"), { companyName: "Updated" });
+  await updateDoc(doc(owner, "společnosti/a"), { companyName: "Updated" });
+  await updateDoc(doc(worker, "users/worker-a"), { language: "cs" });
+  assert.equal((await getDoc(doc(owner, "companies/a/customers/sample"))).data().name, "Fixture");
+  await denied(getDoc(doc(owner, "companies/a/employees/worker-a/private/settings")));
+  await denied(getDoc(doc(owner, "companies/a/email_accounts/sample/private/settings")));
+  const fresh = client("new-owner");
+  await denied(setDoc(doc(fresh, "users/new-owner"), {
+    uid: "new-owner", companyId: "b", role: "owner", globalRoles: [],
+  }));
+  const registration = writeBatch(fresh);
+  const company = { id: "registered", ownerId: "new-owner", ownerUserId: "new-owner", active: false, isActive: false };
+  registration.set(doc(fresh, "companies/registered"), company);
+  registration.set(doc(fresh, "společnosti/registered"), company);
+  registration.set(doc(fresh, "company_licenses/registered"), { companyId: "registered", status: "pending", active: false });
+  registration.set(doc(fresh, "users/new-owner"), {
+    id: "new-owner", uid: "new-owner", role: "owner", companyId: "registered", globalRoles: [],
+  });
+  registration.set(doc(fresh, "users/new-owner/company_roles/registered"), { role: "owner" });
+  await registration.commit();
+  assert.equal((await getDoc(doc(fresh, "companies/registered"))).data().id, "registered");
+  console.log("Firestore tenant, registration, profile and private-data checks passed.");
+} finally {
+  await Promise.all(clients.map(terminate));
+  await Promise.all(apps.map(deleteApp));
+  await deleteAdmin(admin);
+}

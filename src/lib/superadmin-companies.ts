@@ -23,11 +23,9 @@ import {
   buildPlatformModulesSyncFromLegacy,
   companyDocPlatformFields,
   createPendingCompanyLicense,
-  platformCodesToCanonicalModuleKeys,
 } from "./company-license-record";
 import {
   applyExpiredLicenseStatus,
-  ensureCompanyLicenseDoc,
   estimateMonthlyLicenseCzk,
   mergeCompanyLicenseUpdate,
   normalizeLegacyWarehouseModule,
@@ -342,93 +340,81 @@ export async function updateCompany(
   },
   options?: { actorLabel?: string }
 ): Promise<void> {
-  const updates: Record<string, unknown> = { updatedAt: new Date() };
+  const orgRef = db.collection(ORGANIZATIONS_COLLECTION).doc(id);
+  const companyRef = db.collection(COMPANIES_COLLECTION).doc(id);
+  const licenseRef = db.collection(COMPANY_LICENSES_COLLECTION).doc(id);
+  const updatedAt = new Date();
+  const updates: Record<string, unknown> = { updatedAt };
 
   if (typeof payload.isActive === "boolean") {
     updates.isActive = payload.isActive;
     updates.active = payload.isActive;
-    if (payload.isActive === true) {
+    if (payload.isActive) {
       updates.platformBillingSuspension = FieldValue.delete();
     }
   }
 
-  if (payload.license && typeof payload.license === "object") {
-    const licenseFs = buildLicenseForFirestore(payload.license);
-    updates.license = licenseFs;
-    updates.licenseId = licenseFs.licenseType as string;
-    updates.enabledModuleIds = licenseFs.enabledModules;
-    const enabledKeys = normalizeEnabledModuleIds(
-      (licenseFs.enabledModules as string[]).map((k) => String(k))
-    );
-    updates.modules = buildCanonicalModulesMapFromEnabled(enabledKeys);
-    const nowIso = new Date().toISOString();
-    const existingLic = await ensureCompanyLicenseDoc(db, id);
-    const syncModules = buildPlatformModulesSyncFromLegacy(enabledKeys);
-    const platformFromDialog = platformLicensePatchFromLegacyDialog(licenseFs, payload.license);
-    let mergedFromLegacy = mergeCompanyLicenseUpdate(existingLic, {
-      ...platformFromDialog,
-      modules: syncModules,
-    }, nowIso);
-    mergedFromLegacy = applyExpiredLicenseStatus(mergedFromLegacy);
-    const baseDenorm = companyDocPlatformFields(mergedFromLegacy);
-    const legacyAlignsWithDialog: Record<string, unknown> = {
-      modules: licenseFs.modules,
-      enabledModuleIds: licenseFs.enabledModules,
-      license: {
-        ...(baseDenorm.license as Record<string, unknown>),
-        licenseType: licenseFs.licenseType,
-        status: licenseFs.status,
-        expirationDate: licenseFs.expirationDate,
-        maxUsers: licenseFs.maxUsers,
-        enabledModules: licenseFs.enabledModules,
-        modules: licenseFs.modules,
-      },
-    };
-    await writeCompanyLicenseAndDenorm(db, id, mergedFromLegacy, {
-      organizationDenormPatch: legacyAlignsWithDialog,
-    });
+  if (!payload.license && !payload.companyLicense) {
+    if (typeof payload.isActive !== "boolean") return;
+    const batch = db.batch();
+    batch.set(orgRef, updates, { merge: true });
+    batch.set(companyRef, updates, { merge: true });
+    await batch.commit();
+    return;
   }
 
-  if (payload.companyLicense && typeof payload.companyLicense === "object") {
-    const nowIso = new Date().toISOString();
-    const existing = await ensureCompanyLicenseDoc(db, id);
-    let merged = mergeCompanyLicenseUpdate(existing, payload.companyLicense, nowIso);
-    merged = applyExpiredLicenseStatus(merged);
-    if (options?.actorLabel) {
-      merged = { ...merged, activatedBy: merged.activatedBy ?? options.actorLabel };
-    }
-    await writeCompanyLicenseAndDenorm(db, id, merged);
+  const activated = await db.runTransaction(async (transaction) => {
+    const currentSnapshot = await transaction.get(licenseRef);
+    const current = currentSnapshot.exists
+      ? normalizeLegacyWarehouseModule(currentSnapshot.data() as CompanyLicenseDoc)
+      : createPendingCompanyLicense(id);
+    const nowIso = updatedAt.toISOString();
+    let next = current;
+    let legacyLicense: Record<string, unknown> | undefined;
+    let legacyModulePatch: Record<string, unknown> | undefined;
 
-    const canonicalFromPlatform = platformCodesToCanonicalModuleKeys(merged.enabledModules);
-    const modulesSync = buildCanonicalModulesMapFromEnabled(canonicalFromPlatform);
-    const modulesPatch = { modules: modulesSync, updatedAt: new Date() };
-    await db.collection(ORGANIZATIONS_COLLECTION).doc(id).set(modulesPatch, { merge: true });
-    await db.collection(COMPANIES_COLLECTION).doc(id).set(modulesPatch, { merge: true });
-
-    if (merged.active && existing.status === "pending" && merged.status === "active") {
-      console.info("[Platform]", "Superadmin activated company license", { companyId: id });
+    if (payload.license) {
+      legacyLicense = buildLicenseForFirestore(payload.license);
+      const enabled = normalizeEnabledModuleIds(legacyLicense.enabledModules as string[]);
+      next = mergeCompanyLicenseUpdate(
+        next,
+        {
+          ...platformLicensePatchFromLegacyDialog(legacyLicense, payload.license),
+          modules: buildPlatformModulesSyncFromLegacy(enabled),
+        },
+        nowIso
+      );
+      legacyModulePatch = {
+        modules: buildCanonicalModulesMapFromEnabled(enabled),
+        enabledModuleIds: legacyLicense.enabledModules,
+        licenseId: legacyLicense.licenseType,
+        license: legacyLicense,
+      };
     }
-    if (payload.companyLicense.modules) {
-      for (const code of Object.keys(payload.companyLicense.modules)) {
-        const m = payload.companyLicense.modules[code];
-        if (m?.active || typeof m?.days === "number") {
-          console.info("[Platform]", "Module enabled for company", { companyId: id, moduleCode: code });
-        }
+
+    if (payload.companyLicense) {
+      next = mergeCompanyLicenseUpdate(next, payload.companyLicense, nowIso);
+      if (options?.actorLabel && next.active) {
+        next = { ...next, activatedBy: next.activatedBy ?? options.actorLabel };
       }
     }
-    if (payload.companyLicense.employeePricing?.perEmployeeCzk !== undefined) {
-      console.info("[Platform]", "Employee-based pricing calculated", {
-        companyId: id,
-        perEmployeeCzk: merged.employeePricing.perEmployeeCzk,
-        employees: merged.employeePricing.lastEmployeeCount,
-      });
-    }
-  }
 
-  const hasOrgUpdates = Object.keys(updates).length > 1;
-  if (hasOrgUpdates) {
-    /** `set` + merge: vytvoří `companies/{id}` pokud chybí; `update` by po prvním úspěšném zápisu do společnosti mohl nechat portál bez pole `license`. */
-    await db.collection(ORGANIZATIONS_COLLECTION).doc(id).set(updates, { merge: true });
-    await db.collection(COMPANIES_COLLECTION).doc(id).set(updates, { merge: true });
+    next = applyExpiredLicenseStatus(next);
+    await writeCompanyLicenseAndDenorm(db, id, next, {
+      transaction,
+      organizationDenormPatch: legacyModulePatch && !payload.companyLicense
+        ? {
+            ...updates,
+            ...legacyModulePatch,
+            license: { ...companyDocPlatformFields(next).license, ...legacyLicense },
+          }
+        : updates,
+    });
+
+    return next.active && current.status === "pending" && next.status === "active";
+  });
+
+  if (activated) {
+    console.info("[Platform]", "Superadmin activated company license", { companyId: id });
   }
 }

@@ -1,4 +1,4 @@
-import type { Firestore } from "firebase-admin/firestore";
+import type { DocumentData, DocumentReference, Firestore, Transaction } from "firebase-admin/firestore";
 import { FieldValue } from "firebase-admin/firestore";
 import type {
   CompanyLicenseDoc,
@@ -238,39 +238,33 @@ export async function writeCompanyLicenseAndDenorm(
   db: Firestore,
   id: string,
   license: CompanyLicenseDoc,
-  options?: { organizationDenormPatch?: Record<string, unknown> }
+  options?: {
+    organizationDenormPatch?: Record<string, unknown>;
+    transaction?: Transaction;
+  }
 ): Promise<void> {
   const denorm = {
     ...companyDocPlatformFields(license),
     ...(options?.organizationDenormPatch ?? {}),
   };
   const batch = db.batch();
-  const licRef = db.collection(COMPANY_LICENSES_COLLECTION).doc(id);
-  batch.set(
-    licRef,
-    {
-      ...license,
-      updatedAt: FieldValue.serverTimestamp(),
-    },
-    { merge: true }
-  );
-  batch.set(
-    db.collection(ORGANIZATIONS_COLLECTION).doc(id),
-    {
-      ...denorm,
-      updatedAt: FieldValue.serverTimestamp(),
-    },
-    { merge: true }
-  );
-  batch.set(
-    db.collection(COMPANIES_COLLECTION).doc(id),
-    {
-      ...denorm,
-      updatedAt: FieldValue.serverTimestamp(),
-    },
-    { merge: true }
-  );
-  await batch.commit();
+  const set = (ref: DocumentReference, data: DocumentData) => {
+    if (options?.transaction) {
+      options.transaction.set(ref, data, { merge: true });
+    } else {
+      batch.set(ref, data, { merge: true });
+    }
+  };
+
+  set(db.collection(COMPANY_LICENSES_COLLECTION).doc(id), {
+    ...license,
+    updatedAt: FieldValue.serverTimestamp(),
+  });
+  const companyFields = { ...denorm, updatedAt: FieldValue.serverTimestamp() };
+  set(db.collection(ORGANIZATIONS_COLLECTION).doc(id), companyFields);
+  set(db.collection(COMPANIES_COLLECTION).doc(id), companyFields);
+
+  if (!options?.transaction) await batch.commit();
 }
 
 export async function setEmployeeCountOnLicense(

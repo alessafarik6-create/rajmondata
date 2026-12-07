@@ -2,11 +2,19 @@ import { jwtVerify } from "jose";
 
 export const SUPERADMIN_COOKIE_NAME = "superadmin_session";
 
-const JWT_SECRET = new TextEncoder().encode(
-  process.env.SUPERADMIN_JWT_SECRET || "superadmin-secret-change-in-production"
-);
-const JWT_ISSUER = "rajmondata-superadmin";
-const JWT_AUDIENCE = "rajmondata-admin";
+export const JWT_ISSUER = "rajmondata-superadmin";
+export const JWT_AUDIENCE = "rajmondata-admin";
+
+export function getSuperadminSigningKey(): Uint8Array | null {
+  const configured = process.env.SUPERADMIN_JWT_SECRET?.trim();
+  if (process.env.NODE_ENV === "development" && !configured) {
+    return new TextEncoder().encode("local-development-superadmin-key");
+  }
+
+  if (!configured || configured === "superadmin-secret-change-in-production") return null;
+  const key = new TextEncoder().encode(configured);
+  return key.length >= 32 ? key : null;
+}
 
 export interface SuperadminSession {
   username: string;
@@ -14,12 +22,19 @@ export interface SuperadminSession {
 }
 
 export async function verifySessionToken(token: string): Promise<SuperadminSession | null> {
+  const key = getSuperadminSigningKey();
+  if (!key) return null;
+
   try {
-    const { payload } = await jwtVerify(token, JWT_SECRET, {
+    const { payload } = await jwtVerify(token, key, {
+      algorithms: ["HS256"],
+      requiredClaims: ["exp", "iat"],
       issuer: JWT_ISSUER,
       audience: JWT_AUDIENCE,
     });
-    return payload as unknown as SuperadminSession;
+    const username = typeof payload.username === "string" ? payload.username.trim() : "";
+    const role = typeof payload.role === "string" ? payload.role.trim() : "";
+    return username && role ? { username, role } : null;
   } catch {
     return null;
   }

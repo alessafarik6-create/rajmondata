@@ -1,3 +1,4 @@
+import { getSuperadminSigningKey } from "@/lib/superadmin-auth-edge";
 import { NextRequest, NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { createSession, setSessionCookie } from "@/lib/superadmin-auth";
@@ -6,6 +7,10 @@ import { clientIpFromHeaders, hashIp } from "@/lib/security/ip-hash";
 import { trackSuperadminFailedLogin } from "@/lib/security/auth-failure-tracker";
 
 export async function POST(request: NextRequest) {
+  if (!getSuperadminSigningKey()) {
+    return NextResponse.json({ error: "Přihlášení do administrace není nakonfigurováno." }, { status: 503 });
+  }
+
   try {
     const body = await request.json();
     const { username, password } = body as {

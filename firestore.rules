@@ -3,7 +3,7 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     function signedIn() {
-      return request.auth != null;
+      return request.auth != null && request.auth.token.firebase.sign_in_provider != 'anonymous';
     }
 
     function userPath() {
@@ -58,78 +58,39 @@ service cloud.firestore {
 
     /** READ k modulu portálu (zaměstnanec s read/write v matici). */
     function portalModuleReadOk(companyId, moduleId) {
-      if (isCompanyDocumentOwner(companyId)) {
-        return true;
-      }
-      let eff = effectivePortalRoleForRules(companyId);
-      if (eff in ['owner', 'admin', 'manager', 'accountant']) {
-        return true;
-      }
-      if (eff == 'employee' && ownEmployeeId() != null) {
-        let empRef = /databases/$(database)/documents/companies/$(companyId)/employees/$(ownEmployeeId());
-        if (!exists(empRef)) {
-          return false;
-        }
-        let data = get(empRef).data;
-        return 'portalModulePermissions' in data &&
-          data.portalModulePermissions is map &&
-          moduleId in data.portalModulePermissions &&
-          (data.portalModulePermissions[moduleId] == 'read' ||
-            data.portalModulePermissions[moduleId] == 'write');
-      }
-      return false;
+      let effectiveRole = effectivePortalRoleForRules(companyId);
+      return isCompanyDocumentOwner(companyId) ||
+        effectiveRole in ['owner', 'admin', 'manager', 'accountant'] ||
+        (effectiveRole == 'employee' && ownEmployeeId() != null &&
+          employeePortalModuleLevel(companyId, moduleId) in ['read', 'write']);
+    }
+
+    function employeePortalModuleLevel(companyId, moduleId) {
+      let ref = employeeDocRef(companyId, ownEmployeeId());
+      let matrix = exists(ref) ? get(ref).data.get('portalModulePermissions', {}) : {};
+      return matrix is map ? matrix.get(moduleId, 'none') : 'none';
     }
 
     function employeePortalModuleWriteFromMatrix(companyId, moduleId) {
-      if (ownEmployeeId() == null) {
-        return false;
-      }
-      let empRef = /databases/$(database)/documents/companies/$(companyId)/employees/$(ownEmployeeId());
-      if (!exists(empRef)) {
-        return false;
-      }
-      let data = get(empRef).data;
-      return 'portalModulePermissions' in data &&
-        data.portalModulePermissions is map &&
-        moduleId in data.portalModulePermissions &&
-        data.portalModulePermissions[moduleId] == 'write';
+      return ownEmployeeId() != null && employeePortalModuleLevel(companyId, moduleId) == 'write';
     }
 
     function employeePortalMatrixMaterialized(companyId) {
-      if (ownEmployeeId() == null) {
-        return false;
-      }
-      let empRef = /databases/$(database)/documents/companies/$(companyId)/employees/$(ownEmployeeId());
-      if (!exists(empRef)) {
-        return false;
-      }
-      let data = get(empRef).data;
-      return ('portalModulePermissionsMaterialized' in data) &&
-        data.portalModulePermissionsMaterialized == true;
+      let ref = employeeDocRef(companyId, ownEmployeeId() == null ? request.auth.uid : ownEmployeeId());
+      return ownEmployeeId() != null && exists(ref) &&
+        get(ref).data.get('portalModulePermissionsMaterialized', false) == true;
     }
 
     /** WRITE k modulu portálu — stejná logika jako API (materializovaná matice má prioritu). */
     function portalModuleWriteOk(companyId, moduleId) {
-      if (isCompanyDocumentOwner(companyId)) {
-        return true;
-      }
-      let eff = effectivePortalRoleForRules(companyId);
-      if (eff in ['owner', 'admin']) {
-        return canPrivilegedWrite();
-      }
-      if (eff == 'accountant') {
-        return false;
-      }
-      if (eff == 'manager') {
-        if (employeePortalMatrixMaterialized(companyId)) {
-          return employeePortalModuleWriteFromMatrix(companyId, moduleId);
-        }
-        return canPrivilegedWrite();
-      }
-      if (eff == 'employee' && ownEmployeeId() != null) {
-        return employeePortalModuleWriteFromMatrix(companyId, moduleId);
-      }
-      return false;
+      let effectiveRole = effectivePortalRoleForRules(companyId);
+      return isCompanyDocumentOwner(companyId) ||
+        (effectiveRole in ['owner', 'admin'] && canPrivilegedWrite()) ||
+        (effectiveRole == 'manager' &&
+          (employeePortalMatrixMaterialized(companyId)
+            ? employeePortalModuleWriteFromMatrix(companyId, moduleId)
+            : canPrivilegedWrite())) ||
+        (effectiveRole == 'employee' && employeePortalModuleWriteFromMatrix(companyId, moduleId));
     }
 
     /** Jakýkoli zápis firemních dat v modulu (NONE / READ / WRITE z UI). */
@@ -139,70 +100,35 @@ service cloud.firestore {
 
     /** Účetní — WRITE na modul Práce a mzdy z matice oprávnění. */
     function accountantLaborWriteOk(companyId) {
-      if (userRole() != 'accountant' || ownEmployeeId() == null) {
-        return false;
-      }
-      let empRef = /databases/$(database)/documents/companies/$(companyId)/employees/$(ownEmployeeId());
-      if (!exists(empRef)) {
-        return false;
-      }
-      let data = get(empRef).data;
-      return 'portalModulePermissions' in data &&
-        data.portalModulePermissions is map &&
-        'labor' in data.portalModulePermissions &&
-        data.portalModulePermissions['labor'] == 'write';
+      return userRole() == 'accountant' && employeePortalModuleWriteFromMatrix(companyId, 'labor');
     }
 
     /** Čtení mzdového záznamu — admin/účetní (modul labor) nebo vlastní zaměstnanec. Manažer nevidí cizí. */
     function payrollRecordReadOk(companyId, empId) {
-      if (userRole() in ['owner', 'admin']) {
-        return true;
-      }
-      if (userRole() == 'accountant' && portalModuleReadOk(companyId, 'labor')) {
-        return true;
-      }
-      return empId == ownEmployeeId();
+      return userRole() in ['owner', 'admin'] ||
+        (userRole() == 'accountant' && portalModuleReadOk(companyId, 'labor')) ||
+        empId == ownEmployeeId();
     }
 
     /** Správa mezd (zálohy, dluhy, schvalování výplat) — ne zaměstnanec ani manažer. */
     function canManageOrgPayrollFirestore(companyId) {
-      if (userRole() in ['owner', 'admin']) {
-        return companyModuleWriteOk(companyId, 'labor');
-      }
-      if (userRole() == 'accountant') {
-        return accountantLaborWriteOk(companyId);
-      }
-      return false;
+      return (userRole() in ['owner', 'admin'] && companyModuleWriteOk(companyId, 'labor')) ||
+        accountantLaborWriteOk(companyId);
     }
 
     /** Kalendář — schůzky / montáže (employees.calendarPermissions, fallback schedule). */
     function calendarSubLevel(companyId, subKey) {
-      if (isPrivileged()) {
-        return 'write';
-      }
-      if (userRole() == 'employee' && ownEmployeeId() != null) {
-        let empRef = /databases/$(database)/documents/companies/$(companyId)/employees/$(ownEmployeeId());
-        if (!exists(empRef)) {
-          return 'none';
-        }
-        let data = get(empRef).data;
-        if ('calendarPermissions' in data && data.calendarPermissions is map && subKey in data.calendarPermissions) {
-          let l = data.calendarPermissions[subKey];
-          if (l == 'read' || l == 'write') {
-            return l;
-          }
-          return 'none';
-        }
-        if ('portalModulePermissions' in data &&
-            data.portalModulePermissions is map &&
-            'schedule' in data.portalModulePermissions) {
-          let s = data.portalModulePermissions['schedule'];
-          if (s == 'read' || s == 'write') {
-            return s;
-          }
-        }
-      }
-      return 'none';
+      return isPrivileged() ? 'write' :
+        (userRole() == 'employee' && ownEmployeeId() != null
+          ? employeeCalendarSubLevel(companyId, subKey) : 'none');
+    }
+
+    function employeeCalendarSubLevel(companyId, subKey) {
+      let ref = employeeDocRef(companyId, ownEmployeeId());
+      let calendar = exists(ref) ? get(ref).data.get('calendarPermissions', {}) : {};
+      let level = calendar is map && subKey in calendar
+        ? calendar[subKey] : employeePortalModuleLevel(companyId, 'schedule');
+      return level in ['read', 'write'] ? level : 'none';
     }
 
     function calendarMeetingsReadOk(companyId) {
@@ -229,10 +155,8 @@ service cloud.firestore {
     }
 
     function leadMeetingEmployeeReadOk(companyId, data) {
-      if (leadMeetingDocIsInstallation(data)) {
-        return calendarInstallationsReadOk(companyId);
-      }
-      return calendarMeetingsReadOk(companyId);
+      return leadMeetingDocIsInstallation(data)
+        ? calendarInstallationsReadOk(companyId) : calendarMeetingsReadOk(companyId);
     }
 
     /**
@@ -273,37 +197,22 @@ service cloud.firestore {
     }
 
     function ownEmployeeId() {
-      return hasUser() ? userDoc().employeeId : null;
+      return hasUser() ? userDoc().get('employeeId', null) : null;
     }
 
     /** Stejná logika jako portál — role z employees/{id}.role když users.role je employee. */
     function employeeOrgRoleRaw(companyId) {
-      if (ownEmployeeId() == null) {
-        return null;
-      }
-      let empRef = /databases/$(database)/documents/companies/$(companyId)/employees/$(ownEmployeeId());
-      if (!exists(empRef)) {
-        return null;
-      }
-      return get(empRef).data.role;
+      let employeeId = ownEmployeeId();
+      let ref = employeeDocRef(companyId, employeeId == null ? request.auth.uid : employeeId);
+      return employeeId != null && exists(ref) ? get(ref).data.get('role', null) : null;
     }
 
     function effectivePortalRoleForRules(companyId) {
-      let ur = userRole();
-      if (ur in ['owner', 'admin', 'manager', 'accountant']) {
-        return ur;
-      }
-      let org = employeeOrgRoleRaw(companyId);
-      if (org == 'manager') {
-        return 'manager';
-      }
-      if (org == 'accountant') {
-        return 'accountant';
-      }
-      if (org == 'orgAdmin') {
-        return 'admin';
-      }
-      return ur;
+      let role = userRole();
+      let orgRole = role in ['owner', 'admin', 'manager', 'accountant']
+        ? null : employeeOrgRoleRaw(companyId);
+      return orgRole == 'orgAdmin' ? 'admin' :
+        (orgRole in ['manager', 'accountant'] ? orgRole : role);
     }
 
     /** Montáž v kalendáři — zaměstnanec smí měnit jen stav a auditová pole. */
@@ -448,10 +357,8 @@ service cloud.firestore {
     }
 
     function handoverProtocolCustomerReadOk(companyId) {
-      if (!(userRole() == 'customer' && sameCompany(companyId) && handoverProtocolIsShared(resource.data))) {
-        return false;
-      }
-      return handoverProtocolJobIdFromData(resource.data) &&
+      return userRole() == 'customer' && sameCompany(companyId) &&
+        handoverProtocolIsShared(resource.data) && handoverProtocolJobIdFromData(resource.data) &&
         customerPortalLinkedJob(companyId, resource.data.jobId);
     }
 
@@ -473,23 +380,14 @@ service cloud.firestore {
     }
 
     function meetingRecordCustomerReadOk(companyId) {
-      if (!(userRole() == 'customer' && sameCompany(companyId) && meetingRecordIsSentToCustomerData(resource.data))) {
-        return false;
-      }
-      let hasJob = ('jobId' in resource.data) &&
-        resource.data.jobId is string &&
-        resource.data.jobId.size() > 0;
-      if (hasJob) {
-        return customerPortalLinkedJob(companyId, resource.data.jobId);
-      }
-      /** Obecný záznam bez zakázky — shoda CRM customerId s users.customerRecordId. */
-      return 'customerRecordId' in userDoc() &&
-        userDoc().customerRecordId is string &&
-        userDoc().customerRecordId.size() > 0 &&
-        'customerId' in resource.data &&
-        resource.data.customerId is string &&
-        resource.data.customerId.size() > 0 &&
-        resource.data.customerId == userDoc().customerRecordId;
+      let jobId = resource.data.get('jobId', '');
+      let customerId = resource.data.get('customerId', '');
+      return userRole() == 'customer' && sameCompany(companyId) &&
+        meetingRecordIsSentToCustomerData(resource.data) &&
+        (jobId is string && jobId.size() > 0
+          ? customerPortalLinkedJob(companyId, jobId)
+          : customerId is string && customerId.size() > 0 &&
+            customerId == userDoc().get('customerRecordId', ''));
     }
 
     function meetingRecordCreateValid(companyId) {
@@ -600,40 +498,18 @@ service cloud.firestore {
 
     /** Aktivní členství v organizaci — deaktivovaný / odstraněný zaměstnanec nemá přístup k datům firmy. */
     function orgMembershipActive(companyId) {
-      if (!hasUser()) {
-        return false;
-      }
-      if (isSuperAdminFirebase()) {
-        return true;
-      }
-      if (isCompanyDocumentOwner(companyId)) {
-        return true;
-      }
-      let ur = userRole();
-      if (ur == 'customer') {
-        return true;
-      }
-      let eid = ownEmployeeId();
-      if (eid != null) {
-        let empRef = employeeDocRef(companyId, eid);
-        if (exists(empRef)) {
-          return employeeRecordAllowsOrgAccess(get(empRef).data);
-        }
-      }
-      let uidEmpRef = employeeDocRef(companyId, request.auth.uid);
-      if (exists(uidEmpRef)) {
-        return employeeRecordAllowsOrgAccess(get(uidEmpRef).data);
-      }
-      if (eid == null) {
-        if (ur in ['owner', 'admin', 'manager', 'accountant']) {
-          return true;
-        }
-        if (ur == 'employee') {
-          return true;
-        }
-        return false;
-      }
-      return false;
+      return hasUser() && (isSuperAdminFirebase() || isCompanyDocumentOwner(companyId) ||
+        userRole() == 'customer' || employeeMembershipAllowsOrgAccess(companyId));
+    }
+
+    function employeeMembershipAllowsOrgAccess(companyId) {
+      let employeeId = ownEmployeeId();
+      let uidRef = employeeDocRef(companyId, request.auth.uid);
+      let empRef = employeeDocRef(companyId, employeeId == null ? request.auth.uid : employeeId);
+      return employeeId != null && exists(empRef)
+        ? employeeRecordAllowsOrgAccess(get(empRef).data)
+        : (exists(uidRef) ? employeeRecordAllowsOrgAccess(get(uidRef).data) :
+          employeeId == null && userRole() in ['owner', 'admin', 'manager', 'accountant', 'employee']);
     }
 
     function sameCompany(companyId) {
@@ -686,43 +562,20 @@ service cloud.firestore {
     }
 
     function employeeDirectoryIsVisible(companyId, empId) {
-      let d = employeeDirectoryRow(companyId, empId);
-      if ('isVisible' in d) {
-        return d.isVisible == true;
-      }
-      return employeeDirectoryIsActive(companyId, empId);
+      let data = employeeDirectoryRow(companyId, empId);
+      return 'isVisible' in data ? data.isVisible == true : employeeDirectoryIsActive(companyId, empId);
     }
 
     /** Čtení profilu zaměstnance v adresáři — terminál má plný přístup. */
     function employeeDirectoryReadAllowed(companyId, empId) {
-      let empRef = /databases/$(database)/documents/companies/$(companyId)/employees/$(empId);
-      if (exists(empRef)) {
-        let empData = get(empRef).data;
-        if (employeeMembershipRemovedData(empData)) {
-          return isCompanyDocumentOwner(companyId) ||
-            userRole() in ['owner', 'admin'] ||
-            isSuperAdminFirebase();
-        }
-      }
-      if (terminalCompanyMatches(companyId)) {
-        return true;
-      }
-      if (isCompanyDocumentOwner(companyId)) {
-        return true;
-      }
-      if (userRole() in ['owner', 'admin']) {
-        return true;
-      }
-      if (empId == ownEmployeeId()) {
-        return true;
-      }
-      if (employeeDirectoryIsActive(companyId, empId) && employeeDirectoryIsVisible(companyId, empId)) {
-        return true;
-      }
-      let d = employeeDirectoryRow(companyId, empId);
-      return 'visibleToUserIds' in d &&
-        d.visibleToUserIds is list &&
-        request.auth.uid in d.visibleToUserIds;
+      let ref = employeeDocRef(companyId, empId);
+      let removed = exists(ref) && employeeMembershipRemovedData(get(ref).data);
+      let administrator = isCompanyDocumentOwner(companyId) || userRole() in ['owner', 'admin'];
+      return removed ? administrator || isSuperAdminFirebase() :
+        terminalCompanyMatches(companyId) || administrator || empId == ownEmployeeId() ||
+        (employeeDirectoryIsActive(companyId, empId) && employeeDirectoryIsVisible(companyId, empId)) ||
+        (exists(ref) && get(ref).data.get('visibleToUserIds', []) is list &&
+          request.auth.uid in get(ref).data.get('visibleToUserIds', []));
     }
 
     /** Zakázka pro výkaz práce — assignedWorklogJobIds nebo legacy assignedJobIds. */
@@ -984,44 +837,18 @@ service cloud.firestore {
 
     /** Volitelná pole schválení / připomínky zákazníka u document_annotations. */
     function jobDocumentAnnotationReviewFieldsOk() {
-      let d = request.resource.data;
-      if (!('reviewStatus' in d) && !('customerComment' in d) &&
-          !('customerCommentAt' in d) && !('customerCommentBy' in d)) {
-        return true;
-      }
-      if ('reviewStatus' in d) {
-        if (!(d.reviewStatus in ['pending', 'approved', 'commented'])) {
-          return false;
-        }
-      }
-      if ('customerComment' in d) {
-        if (!(d.customerComment is string) || d.customerComment.size() > 8000) {
-          return false;
-        }
-      }
-      if ('customerCommentAt' in d && d.customerCommentAt != null) {
-        if (!(d.customerCommentAt is timestamp)) {
-          return false;
-        }
-      }
-      if ('customerCommentBy' in d) {
-        if (!(d.customerCommentBy is string) ||
-            d.customerCommentBy.size() < 1 || d.customerCommentBy.size() > 128) {
-          return false;
-        }
-      }
-      if ('reviewStatus' in d && d.reviewStatus == 'commented') {
-        if (!('customerComment' in d) || d.customerComment.size() < 1) {
-          return false;
-        }
-        if (!('customerCommentAt' in d) || d.customerCommentAt == null) {
-          return false;
-        }
-        if (!('customerCommentBy' in d) || d.customerCommentBy != request.auth.uid) {
-          return false;
-        }
-      }
-      return true;
+      let data = request.resource.data;
+      let status = data.get('reviewStatus', 'pending');
+      let comment = data.get('customerComment', '');
+      let commentAt = data.get('customerCommentAt', null);
+      let commentBy = data.get('customerCommentBy', '');
+      return status in ['pending', 'approved', 'commented'] &&
+        comment is string && comment.size() <= 8000 &&
+        (commentAt == null || commentAt is timestamp) &&
+        (!('customerCommentBy' in data) ||
+          (commentBy is string && commentBy.size() > 0 && commentBy.size() <= 128)) &&
+        (status != 'commented' ||
+          (comment.size() > 0 && commentAt != null && commentBy == request.auth.uid));
     }
 
     /** Pokud je u docházky vyplněno jobId, musí být přiřazeno pro terminál danému zaměstnanci. */
@@ -1067,23 +894,70 @@ service cloud.firestore {
         request.auth.token.companyId == companyId;
     }
 
+    function companyOwnedAfter(companyId) {
+      let company = getAfter(/databases/$(database)/documents/companies/$(companyId)).data;
+      return company.get('ownerUserId', '') == request.auth.uid &&
+        company.get('ownerId', '') == request.auth.uid;
+    }
+
+    function canUpdateCompanyProfile(companyId) {
+      return signedIn() && sameCompany(companyId) && canPrivilegedWrite() &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'ownerUserId', 'ownerId', 'id', 'companyId', 'active', 'isActive',
+          'license', 'licenseId', 'licenseStatus', 'plan', 'enabledModuleIds', 'modules',
+          'platformLicense', 'moduleEntitlements', 'subscriptionStatus', 'trialConsumed',
+          'trialStartedAt', 'trialEndsAt', 'platformBillingSuspension', 'billingAutomation',
+          'isDeleted', 'deletedAt', 'deletedBy', 'permanentlyDeleted', 'deletionScheduledAt'
+        ]);
+    }
+
+    function registeringOwner(userId) {
+      let profile = request.resource.data;
+      return signedIn() && request.auth.uid == userId &&
+        profile.keys().hasOnly([
+          'uid', 'id', 'email', 'name', 'displayName', 'companyId', 'role',
+          'globalRoles', 'language', 'platformLegalAcceptance', 'createdAt'
+        ]) &&
+        profile.get('uid', userId) == userId && profile.get('id', userId) == userId &&
+        profile.role == 'owner' && profile.globalRoles == [] &&
+        profile.companyId is string && companyOwnedAfter(profile.companyId);
+    }
+
+    function validSelfProfileUpdate(userId) {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return changed.hasOnly([
+        'uid', 'id', 'email', 'name', 'displayName', 'photoURL', 'profileImage',
+        'language', 'updatedAt', 'emailMessageNotificationsEnabled',
+        'emailUnreadPhotoNoteNotificationsEnabled', 'unreadNoteNotificationIntervalHours'
+      ]) &&
+        (!changed.hasAny(['uid']) || request.resource.data.get('uid', '') == userId) &&
+        (!changed.hasAny(['id']) || request.resource.data.get('id', '') == userId);
+    }
+
     // --- Uživatelské profily (klientská aplikace) ---
     match /users/{userId} {
       allow read: if signedIn() && request.auth.uid == userId;
-      allow create: if signedIn() && request.auth.uid == userId;
-      allow update: if signedIn() && request.auth.uid == userId;
-      allow delete: if false;
+      allow create: if registeringOwner(userId);
+      allow update: if signedIn() && request.auth.uid == userId && validSelfProfileUpdate(userId);
 
       match /{subcollection}/{docId} {
-        allow read, write: if signedIn() && request.auth.uid == userId;
+        allow read: if signedIn() && request.auth.uid == userId;
+        allow write: if signedIn() && request.auth.uid == userId &&
+          subcollection != 'company_roles';
+      }
+
+      match /company_roles/{companyId} {
+        allow create: if signedIn() && request.auth.uid == userId &&
+          companyOwnedAfter(companyId) && request.resource.data.role == 'owner' &&
+          request.resource.data.keys().hasOnly(['role', 'assignedAt']);
       }
     }
 
     // --- Firma ---
     match /companies/{companyId} {
       allow read: if (signedIn() && sameCompany(companyId)) || terminalCompanyMatches(companyId);
-      allow create: if isNewCompanyOwnedByRequester();
-      allow update, delete: if signedIn() && sameCompany(companyId) && canPrivilegedWrite();
+      allow create: if isNewCompanyOwnedByRequester() && request.resource.data.id == companyId;
+      allow update: if canUpdateCompanyProfile(companyId);
 
       /**
        * Centrální search index — zápis/čtení pouze Admin SDK (API / backfill).
@@ -2980,7 +2854,7 @@ service cloud.firestore {
           resource.data.companyId == companyId &&
           request.resource.data.companyId == companyId &&
           (
-            (userRole() in ['owner', 'admin', 'manager', 'accountant']) &&
+            (userRole() in ['owner', 'admin', 'manager', 'accountant'] &&
               request.resource.data.importLeadId == resource.data.importLeadId &&
               request.resource.data.leadKey == resource.data.leadKey &&
               request.resource.data.createdBy == resource.data.createdBy &&
@@ -3333,14 +3207,29 @@ service cloud.firestore {
           companyModuleWriteOk(companyId, 'documents');
       }
 
-      // Vše ostatní pod firmou (zakázky, podkolekce, …) — pouze privilegované role.
-      // Zaměstnanec se sem nedostane (frontend redirect + tyto pravidla).
-      // Výjimka: employees/{id}/private/** je výše explicitně zakázáno; rekurzivní pravidlo by jinak PIN povolilo (OR pravidel).
-      match /{document=**} {
-        allow read: if signedIn() && sameCompany(companyId) && isPrivileged() &&
-          !request.path.matches('.*/employees/[^/]+/private/.*');
-        allow write: if signedIn() && sameCompany(companyId) && canPrivilegedWrite() &&
-          !request.path.matches('.*/employees/[^/]+/private/.*');
+      function legacyCollectionAllowed(collectionId) {
+        return !(collectionId in [
+          'search_index', 'organization_backups', 'email_accounts', 'email_messages',
+          'productionQrTokens', 'productionQrSessions', 'productionTimeEntryAudits',
+          'employee_day_payouts', 'advances', 'payroll_period_payments', 'employee_debts',
+          'employee_debt_payments', 'employee_debt_history'
+        ]);
+      }
+
+      match /{legacyCollection}/{legacyDoc} {
+        allow read: if legacyCollectionAllowed(legacyCollection) &&
+          signedIn() && sameCompany(companyId) && isPrivileged();
+        allow write: if legacyCollectionAllowed(legacyCollection) &&
+          signedIn() && sameCompany(companyId) && canPrivilegedWrite();
+      }
+
+      match /{legacyCollection}/{legacyDoc}/{nestedCollection}/{document=**} {
+        allow read: if legacyCollectionAllowed(legacyCollection) &&
+          !(legacyCollection == 'employees' && nestedCollection == 'private') &&
+          signedIn() && sameCompany(companyId) && isPrivileged();
+        allow write: if legacyCollectionAllowed(legacyCollection) &&
+          !(legacyCollection == 'employees' && nestedCollection == 'private') &&
+          signedIn() && sameCompany(companyId) && canPrivilegedWrite();
       }
     }
 
@@ -3350,9 +3239,10 @@ service cloud.firestore {
       allow create: if signedIn() &&
         request.resource.data.companyId == userCompanyId() &&
         isPrivileged();
-      allow update, delete: if signedIn() &&
-        resource.data.companyId == userCompanyId() &&
-        isPrivileged();
+      allow update: if signedIn() &&
+        resource.data.companyId == userCompanyId() && isPrivileged() &&
+        request.resource.data.companyId == resource.data.companyId;
+      allow delete: if signedIn() && resource.data.companyId == userCompanyId() && isPrivileged();
     }
 
     match /handoverProtocolTemplates/{tid} {
@@ -3361,9 +3251,10 @@ service cloud.firestore {
       allow create: if signedIn() &&
         request.resource.data.companyId == userCompanyId() &&
         isPrivileged();
-      allow update, delete: if signedIn() &&
-        resource.data.companyId == userCompanyId() &&
-        isPrivileged();
+      allow update: if signedIn() &&
+        resource.data.companyId == userCompanyId() && isPrivileged() &&
+        request.resource.data.companyId == resource.data.companyId;
+      allow delete: if signedIn() && resource.data.companyId == userCompanyId() && isPrivileged();
     }
 
     match /workBudgetTemplates/{tid} {
@@ -3375,9 +3266,10 @@ service cloud.firestore {
         request.resource.data.name is string &&
         request.resource.data.name.size() > 0 &&
         request.resource.data.name.size() <= 120;
-      allow update, delete: if signedIn() &&
-        resource.data.companyId == userCompanyId() &&
-        isPrivileged();
+      allow update: if signedIn() &&
+        resource.data.companyId == userCompanyId() && isPrivileged() &&
+        request.resource.data.companyId == resource.data.companyId;
+      allow delete: if signedIn() && resource.data.companyId == userCompanyId() && isPrivileged();
     }
 
     /**
@@ -3387,6 +3279,7 @@ service cloud.firestore {
     match /company_licenses/{companyId} {
       allow read: if signedIn() && sameCompany(companyId);
       allow create: if signedIn() &&
+        companyOwnedAfter(companyId) &&
         request.resource.data.companyId == companyId &&
         request.resource.data.active == false &&
         request.resource.data.status == 'pending' &&
@@ -3462,15 +3355,17 @@ service cloud.firestore {
     }
 
     match /organizations/{orgId} {
-      allow read, update: if signedIn();
+      allow get: if signedIn() && sameCompany(orgId);
+      allow update: if canUpdateCompanyProfile(orgId);
     }
 
     match /{collectionName}/{orgId} {
-      allow read, update: if signedIn() && collectionName == 'společnosti';
+      allow get: if collectionName == 'společnosti' && signedIn() && sameCompany(orgId);
+      allow update: if collectionName == 'společnosti' && canUpdateCompanyProfile(orgId);
       /** Registrace z /register — stejný dokument jako companies/{companyId}, vlastník = auth uid. */
       allow create: if signedIn() &&
         collectionName == 'společnosti' &&
-        isNewCompanyOwnedByRequester();
+        isNewCompanyOwnedByRequester() && request.resource.data.id == orgId && companyOwnedAfter(orgId);
     }
 
     match /superadmins/{id} {
