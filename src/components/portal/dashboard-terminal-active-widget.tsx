@@ -1,6 +1,8 @@
 "use client";
 
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { filterActiveEmployees } from "@/lib/employee-active";
 import { UserCheck } from "lucide-react";
 import {
   Card,
@@ -42,12 +44,13 @@ export function DashboardTerminalActiveWidget({
   loading?: boolean;
   layout?: "default" | "compact";
 }) {
+  const [expanded, setExpanded] = useState(false);
+  const roster = useMemo(() => buildEmployeeMap(filterActiveEmployees(employees)), [employees]);
   const active = useMemo(() => {
-    const raw = Array.isArray(employees) ? employees : [];
     const todayRows = Array.isArray(attendanceTodayRows) ? attendanceTodayRows : [];
     const segmentRows = Array.isArray(openWorkSegmentRows) ? openWorkSegmentRows : [];
     const segmentMap = buildTerminalActiveSegmentMapFromRows(segmentRows);
-    const empMap = buildEmployeeMap(raw as Record<string, unknown>[]);
+    const empMap = roster;
     const rows: {
       employeeKey: string;
       name: string;
@@ -77,16 +80,17 @@ export function DashboardTerminalActiveWidget({
 
     rows.sort((a, b) => a.name.localeCompare(b.name, "cs"));
     return rows;
-  }, [employees, attendanceTodayRows, openWorkSegmentRows]);
+  }, [roster, attendanceTodayRows, openWorkSegmentRows]);
 
-  const empTotal = Array.isArray(employees) ? employees.length : 0;
+  const empTotal = roster.size;
   const inCount = active.length;
   const outCount = Math.max(0, empTotal - inCount);
 
   if (layout === "compact") {
     return (
+      <>
       <DashboardCompactCard
-        title="V práci"
+        title={loading ? "V práci" : `V práci – ${inCount}`}
         icon={<UserCheck className="h-4 w-4 text-emerald-600" />}
         accentClass="border-l-emerald-500"
         href="/portal/labor/dochazka"
@@ -95,7 +99,7 @@ export function DashboardTerminalActiveWidget({
         {loading ? (
           <p className="text-xs text-muted-foreground">Načítání…</p>
         ) : (
-          <div className="space-y-2 text-xs">
+          <button type="button" onClick={() => setExpanded(true)} className="block w-full space-y-2 rounded text-left text-xs hover:bg-muted/30 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" aria-label="Zobrazit všechny zaměstnance v práci">
             <div className="flex flex-wrap gap-x-3 text-muted-foreground">
               <span>
                 V práci: <strong className="text-foreground">{inCount}</strong>
@@ -112,9 +116,23 @@ export function DashboardTerminalActiveWidget({
                 </li>
               ))}
             </ul>
-          </div>
+            <span className="block text-primary">Zobrazit všechny ({inCount}) →</span>
+          </button>
         )}
       </DashboardCompactCard>
+      <Dialog open={expanded} onOpenChange={setExpanded}>
+        <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-lg">
+          <DialogHeader><DialogTitle>V práci – {inCount}</DialogTitle></DialogHeader>
+          {loading ? <p>Načítání…</p> : <>
+            <p className="text-sm text-muted-foreground">V práci: {inCount} · Mimo: {outCount}</p>
+            {active.length === 0 ? <p>Nikdo není právě v práci.</p> : null}
+            <ul className="space-y-2">{active.map(item => <li key={item.employeeKey} className="rounded border p-2 text-sm"><strong>{item.name}</strong> · od {item.checkInLabel}{item.segmentLine ? <p className="text-muted-foreground">{item.segmentLine}</p> : null}</li>)}</ul>
+            <h3 className="font-medium">Mimo práci ({outCount})</h3>
+            <ul className="space-y-1 text-sm">{Array.from(roster.values()).filter(emp => !active.some(item => item.employeeKey === emp.id)).sort((a,b) => a.displayName.localeCompare(b.displayName,"cs")).map(emp => <li key={emp.id}>{emp.displayName}</li>)}</ul>
+          </>}
+        </DialogContent>
+      </Dialog>
+      </>
     );
   }
 
