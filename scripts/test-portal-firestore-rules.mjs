@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { initializeApp, deleteApp } from "firebase/app";
-import { connectFirestoreEmulator, getFirestore, doc, getDoc, setDoc, updateDoc, writeBatch, terminate } from "firebase/firestore";
+import { connectFirestoreEmulator, getFirestore, collection, getDocs, doc, getDoc, setDoc, updateDoc, writeBatch, terminate } from "firebase/firestore";
 import { initializeApp as initializeAdmin, deleteApp as deleteAdmin } from "firebase-admin/app";
 import { getFirestore as adminFirestore } from "firebase-admin/firestore";
 
@@ -32,6 +32,7 @@ try {
     "users/worker-a": { uid: "worker-a", id: "worker-a", role: "employee", companyId: "a", employeeId: "worker-a", globalRoles: [] },
     "users/anon-a": { id: "anon-a", role: "owner", companyId: "a", globalRoles: [] },
     "companies/a": { id: "a", ownerId: "owner-a", ownerUserId: "owner-a", isActive: true },
+    "companies/a/jobs/fixture": { name: "Fixture" },
     "companies/a/customers/sample": { name: "Fixture" },
     "companies/a/employees/worker-a": { isActive: true },
     "companies/a/employees/worker-a/private/settings": { test: true },
@@ -49,6 +50,17 @@ try {
   await denied(getDoc(doc(publicClient, "companies/a")));
   await denied(getDoc(doc(anonymous, "companies/a")));
   await denied(getDoc(doc(owner, "companies/b")));
+  assert.equal((await getDocs(collection(owner, "companies/a/jobs"))).size, 1);
+  const dashboardCollections = [
+    "employees", "customers", "finance", "documents", "customer_activities",
+    "employee_activities", "attendance", "daily_work_reports", "chat",
+    "work_segments", "import_lead_overlays", "lead_meetings",
+  ];
+  for (const name of dashboardCollections) {
+    await getDocs(collection(owner, "companies", "a", name));
+  }
+  await denied(getDocs(collection(owner, "companies/b/jobs")));
+  await denied(getDocs(collection(worker, "companies/a/jobs")));
   await denied(getDoc(doc(owner, "společnosti/b")));
   await denied(getDoc(doc(owner, "superadmins/sample")));
   await denied(updateDoc(doc(worker, "users/worker-a"), { role: "admin" }));

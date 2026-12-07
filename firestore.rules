@@ -890,8 +890,8 @@ service cloud.firestore {
     /** Kiosk terminál po custom tokenu (claim terminalAccess + companyId). */
     function terminalCompanyMatches(companyId) {
       return request.auth != null &&
-        request.auth.token.terminalAccess == true &&
-        request.auth.token.companyId == companyId;
+        request.auth.token.get('terminalAccess', false) == true &&
+        request.auth.token.get('companyId', '') == companyId;
     }
 
     function companyOwnedAfter(companyId) {
@@ -1396,11 +1396,12 @@ service cloud.firestore {
       }
 
       match /jobs/{jobId} {
-        allow read: if terminalCompanyMatches(companyId) ||
-          customerPortalLinkedJob(companyId, jobId) ||
-          (signedIn() && sameCompany(companyId) &&
-            jobDetailReadAccess(companyId, jobId) &&
-            !jobEmployeeMustUseSummaryOnly(companyId, jobId));
+        // Unfiltered company lists need a tenant-level predicate, without job-specific lookups.
+        allow list: if terminalCompanyMatches(companyId) ||
+          (signedIn() && isPrivileged() && sameCompany(companyId));
+        allow get: if (signedIn() && isPrivileged() && sameCompany(companyId)) ||
+          terminalCompanyMatches(companyId) || customerPortalLinkedJob(companyId, jobId) ||
+          (jobDetailReadAccess(companyId, jobId) && !jobEmployeeMustUseSummaryOnly(companyId, jobId));
         allow create, update, delete: if signedIn() && sameCompany(companyId) && isPrivileged();
 
         /**
@@ -3217,9 +3218,9 @@ service cloud.firestore {
       }
 
       match /{legacyCollection}/{legacyDoc} {
-        allow read: if legacyCollectionAllowed(legacyCollection) &&
+        allow read: if legacyCollection != 'jobs' && legacyCollectionAllowed(legacyCollection) &&
           signedIn() && sameCompany(companyId) && isPrivileged();
-        allow write: if legacyCollectionAllowed(legacyCollection) &&
+        allow write: if legacyCollection != 'jobs' && legacyCollectionAllowed(legacyCollection) &&
           signedIn() && sameCompany(companyId) && canPrivilegedWrite();
       }
 

@@ -6,7 +6,10 @@ export const JWT_ISSUER = "rajmondata-superadmin";
 export const JWT_AUDIENCE = "rajmondata-admin";
 
 export function getSuperadminSigningKey(): Uint8Array | null {
-  const configured = process.env.SUPERADMIN_JWT_SECRET?.trim();
+  const productionKey = process.env.NODE_ENV === "production"
+    ? process.env.SUPERADMIN_PRODUCTION_JWT_SECRET?.trim()
+    : undefined;
+  const configured = productionKey || process.env.SUPERADMIN_JWT_SECRET?.trim();
   if (process.env.NODE_ENV === "development" && !configured) {
     return new TextEncoder().encode("local-development-superadmin-key");
   }
