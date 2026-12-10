@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { FieldValue, type Firestore } from "firebase-admin/firestore";
-import { getAdminAuth, getAdminFirestore } from "@/lib/firebase-admin";
-import { verifyBearerAndLoadCaller } from "@/lib/api-verify-company-user";
-import { COMPANIES_COLLECTION } from "@/lib/firestore-collections";
+import { verifyCompanyBearer } from "@/lib/api-company-auth";
+import { COMPANIES_COLLECTION, USERS_COLLECTION } from "@/lib/firestore-collections";
 import { canManageEmployeeDirectoryVisibility } from "@/lib/employee-directory-visibility";
 import { errorMessageFromUnknown } from "@/lib/server-error-serialize";
 
@@ -27,30 +26,69 @@ async function isCallerCompanyOwner(
   return d.ownerId === uid || d.ownerUserId === uid;
 }
 
+async function authorizeDirectoryManager(request: NextRequest) {
+  const result = await verifyCompanyBearer(request.headers.get("authorization"), {
+    requireNonAnonymous: true,
+    method: request.method,
+    pathname: request.nextUrl.pathname,
+  });
+  if (!result.ok) return result;
+
+  const { db, caller } = result;
+  const isOwner = await isCallerCompanyOwner(db, caller.companyId, caller.uid);
+  if (!canManageEmployeeDirectoryVisibility({
+    uid: caller.uid,
+    role: caller.role,
+    isCompanyOwner: isOwner,
+  })) {
+    return { ok: false as const, error: "Nemáte oprávnění.", status: 403 };
+  }
+  return result;
+}
+
+export async function GET(request: NextRequest) {
+  try {
+    const access = await authorizeDirectoryManager(request);
+    if (!access.ok) {
+      return NextResponse.json({ ok: false, error: access.error }, { status: access.status });
+    }
+
+    const companyId = access.caller.companyId;
+    const users = await access.db.collection(USERS_COLLECTION)
+      .where("companyId", "==", companyId)
+      .select("displayName", "email", "role")
+      .limit(200)
+      .get();
+
+    return NextResponse.json(
+      {
+        ok: true,
+        companyId,
+        users: users.docs.map((doc) => ({
+          id: doc.id,
+          displayName: String(doc.get("displayName") ?? ""),
+          email: String(doc.get("email") ?? ""),
+          role: String(doc.get("role") ?? ""),
+        })),
+      },
+      { headers: { "Cache-Control": "private, no-store" } }
+    );
+  } catch (error) {
+    console.error("[employee-directory-visibility] Failed to load users", error);
+    return NextResponse.json(
+      { ok: false, error: "Uživatele firmy se nepodařilo načíst." },
+      { status: 500 }
+    );
+  }
+}
+
 export async function POST(request: NextRequest) {
   try {
-    const db = getAdminFirestore();
-    const auth = getAdminAuth();
-    if (!db || !auth) {
-      return NextResponse.json({ ok: false, error: "Server není nakonfigurován." }, { status: 503 });
+    const access = await authorizeDirectoryManager(request);
+    if (!access.ok) {
+      return NextResponse.json({ ok: false, error: access.error }, { status: access.status });
     }
-
-    const authHeader = request.headers.get("authorization") || "";
-    const idToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-    const caller = await verifyBearerAndLoadCaller(auth, db, idToken);
-    if (!caller?.companyId) {
-      return NextResponse.json({ ok: false, error: "Neautorizováno." }, { status: 401 });
-    }
-
-    const isOwner = await isCallerCompanyOwner(db, caller.companyId, caller.uid);
-    const viewer = {
-      uid: caller.uid,
-      role: caller.role,
-      isCompanyOwner: isOwner,
-    };
-    if (!canManageEmployeeDirectoryVisibility(viewer)) {
-      return NextResponse.json({ ok: false, error: "Nemáte oprávnění." }, { status: 403 });
-    }
+    const { db, caller } = access;
 
     const body = (await request.json().catch(() => ({}))) as Body;
     const ids = Array.isArray(body.employeeIds)
