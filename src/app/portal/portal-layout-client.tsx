@@ -144,7 +144,9 @@ function PortalLayoutContent({ children }: { children: React.ReactNode }) {
     if (
       !isBindableFirestoreInstance(areServicesAvailable, firestore) ||
       !companyId ||
-      !user?.uid
+      !user?.uid ||
+      isProfileLoading ||
+      (profile?.role === "manager" && Boolean(profile.employeeId) && !profileEmployeeRowError)
     ) {
       return null;
     }
@@ -153,7 +155,8 @@ function PortalLayoutContent({ children }: { children: React.ReactNode }) {
       where("authUserId", "==", user.uid),
       limit(1)
     );
-  }, [areServicesAvailable, firestore, companyId, user?.uid]);
+  }, [areServicesAvailable, firestore, companyId, user?.uid, isProfileLoading,
+      profile?.role, profile?.employeeId, profileEmployeeRowError]);
 
   const {
     data: profileEmployeeByAuthRows,
@@ -1025,7 +1028,11 @@ function PortalLayoutContent({ children }: { children: React.ReactNode }) {
           )}
         </main>
       </div>
-      {!isPortalCustomerOnly && user ? <LeadReminderAlarmHost /> : null}
+      {!isPortalCustomerOnly && user ? (
+        <LeadReminderAlarmHost canProcess={Boolean(
+          portalPermissionsResolved && portalPermissionsResolved.leads !== "none"
+        )} />
+      ) : null}
       <RajmondataAIAssistant tutorEnabled={!isPortalEmployeeOnly && !isPortalCustomerOnly} />
       <OnboardingOverlay enabled={!isPortalEmployeeOnly && !isPortalCustomerOnly} />
       <MobilePushPromptSheet

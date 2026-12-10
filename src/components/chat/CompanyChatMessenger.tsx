@@ -1,5 +1,7 @@
 "use client";
 
+import { usePortalEmployeeOptions } from "@/hooks/use-portal-employee-options";
+
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -218,13 +220,7 @@ export function CompanyChatMessenger({
   }, [firestore, companyId, user?.uid]);
   const { data: readState } = useDoc<{ lastReadAt?: Record<string, unknown> }>(readStateRef);
 
-  const employeesQuery = useMemoFirebase(() => {
-    if (!firestore || !companyId) return null;
-    return collection(firestore, "companies", companyId, "employees");
-  }, [firestore, companyId]);
-  const { data: employeeRows = [] } = useCollection<Record<string, unknown> & { id: string }>(
-    employeesQuery
-  );
+  const { data: employeeRows = [] } = usePortalEmployeeOptions(companyId, "chat");
 
   const employeesById = useMemo(() => {
     const m = new Map<string, Record<string, unknown>>();

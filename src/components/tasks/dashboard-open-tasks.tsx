@@ -1,5 +1,7 @@
 "use client";
 
+import { usePortalEmployeeOptions } from "@/hooks/use-portal-employee-options";
+
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import {
@@ -114,12 +116,8 @@ export function DashboardOpenTasks({
   const mergedCtx = useDashboardMergedTasksContextOptional();
   const [completingKey, setCompletingKey] = useState<string | null>(null);
 
-  const employeesQuery = useMemoFirebase(() => {
-    if (!firestore || !companyId) return null;
-    return collection(firestore, "companies", companyId, "employees");
-  }, [firestore, companyId]);
 
-  const { data: employeesRaw } = useCollection(employeesQuery);
+  const { data: employeesRaw } = usePortalEmployeeOptions(companyId, "overview");
   const usersRaw = useOrganizationTaskAssignees(user, companyId, useMergedTasks);
 
   const assigneeOptions = useMemo(

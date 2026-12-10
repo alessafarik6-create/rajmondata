@@ -64,7 +64,7 @@ function playReminderChime() {
 
 type ActiveToast = LeadReminderRecord;
 
-export function LeadReminderAlarmHost() {
+export function LeadReminderAlarmHost({ canProcess }: { canProcess: boolean }) {
   const { user } = useUser();
   const { firestore } = useFirebase();
   const userRef = useMemoFirebase(
@@ -112,19 +112,19 @@ export function LeadReminderAlarmHost() {
 
   const tryFire = useCallback(
     async (r: LeadReminderRecord) => {
-      if (!user || !companyId) return;
+      if (!user || !companyId || !canProcess) return;
       await patchLeadReminder(user, r.id, { companyId, action: "fire" });
       showToast(r);
     },
-    [user, companyId, showToast]
+    [user, companyId, canProcess, showToast]
   );
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || !canProcess) return;
     void processDueLeadReminders(user);
     const iv = window.setInterval(() => void processDueLeadReminders(user), 60_000);
     return () => window.clearInterval(iv);
-  }, [user]);
+  }, [user, canProcess]);
 
   useEffect(() => {
     timersRef.current.forEach((t) => window.clearTimeout(t));

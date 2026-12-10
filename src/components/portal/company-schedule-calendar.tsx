@@ -1,5 +1,7 @@
 "use client";
 
+import { usePortalEmployeeOptions } from "@/hooks/use-portal-employee-options";
+
 import React, { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -587,11 +589,7 @@ export function CompanyScheduleCalendar({
   const showInstallationLegend = isManagement || calendarAccess.installations.view;
   const showMeasurementLegend = showMeetingLegend || showInstallationLegend;
 
-  const employeesQuery = useMemoFirebase(() => {
-    if (!firestore || !companyId) return null;
-    return collection(firestore, "companies", companyId, "employees");
-  }, [firestore, companyId]);
-  const { data: employeesRaw = [] } = useCollection(employeesQuery);
+  const { data: employeesRaw = [] } = usePortalEmployeeOptions(companyId, "schedule");
   const jobsQuery = useMemoFirebase(() => {
     if (!firestore || !companyId || readOnly) return null;
     return query(

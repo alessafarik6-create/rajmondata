@@ -1,5 +1,7 @@
 "use client";
 
+import { usePortalEmployeeOptions } from "@/hooks/use-portal-employee-options";
+
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Users,
@@ -36,11 +38,6 @@ import Link from "next/link";
 import { PLATFORM_NAME } from "@/lib/platform-brand";
 import { useRouter } from "next/navigation";
 import {
-  resolveJobBudgetFromFirestore,
-  resolveJobPaidFromFirestore,
-  roundMoney2,
-} from "@/lib/vat-calculations";
-import {
   isFinancialCompanyDocument,
   type CompanyDocumentLike,
 } from "@/lib/company-documents-financial";
@@ -48,11 +45,6 @@ import {
   documentJobLinkId,
   type CompanyDocumentAssignmentLike,
 } from "@/lib/company-document-assignment";
-import {
-  formatKc,
-  sumMoneyForApprovedDailyReports,
-  type DailyWorkReportMoney,
-} from "@/lib/employee-money";
 import { DashboardOpenTasks } from "@/components/tasks/dashboard-open-tasks";
 import { DashboardMergedTasksProvider } from "@/contexts/dashboard-merged-tasks-context";
 import { CompanyScheduleCalendar } from "@/components/portal/company-schedule-calendar";
@@ -252,10 +244,6 @@ export default function CompanyDashboard() {
     []
   );
 
-  const employeesQuery = useMemoFirebase(() => {
-    if (!firestore || !companyId || !showAdminDashboard) return null;
-    return collection(firestore, "companies", companyId, "employees");
-  }, [firestore, companyId, showAdminDashboard]);
 
   const jobsQuery = useMemoFirebase(() => {
     if (!firestore || !companyId) return null;
@@ -339,14 +327,6 @@ export default function CompanyDashboard() {
     typedProfile?.employeeId,
   ]);
 
-  const dailyWorkReportsQuery = useMemoFirebase(() => {
-    if (!firestore || !companyId || !showAdminDashboard) return null;
-    return query(
-      collection(firestore, "companies", companyId, "daily_work_reports"),
-      limit(2500)
-    );
-  }, [firestore, companyId, showAdminDashboard]);
-
   const chatDashboardQuery = useMemoFirebase(() => {
     if (!firestore || !companyId || !showAdminDashboard) return null;
     return query(
@@ -371,7 +351,7 @@ export default function CompanyDashboard() {
     return collection(firestore, "companies", companyId, "import_lead_overlays");
   }, [firestore, companyId, showAdminDashboard]);
 
-  const { data: employeesRaw, isLoading: employeesLoading, error: employeesError } = useCollection(employeesQuery);
+  const { data: employeesRaw, isLoading: employeesLoading, error: employeesError } = usePortalEmployeeOptions(companyId, "labor", showAdminDashboard);
   /** useCollection vrací `null` při načítání/chybě — default `= []` se na null nevztahuje. */
   const employees = employeesRaw ?? [];
   const activeEmployeeCount = useMemo(
@@ -424,10 +404,6 @@ export default function CompanyDashboard() {
   } = useCollection(financeQuery);
   const { data: attendanceRowsRaw } = useCollection(attendanceQuery);
   const {
-    data: dashboardDailyReportsRaw,
-    isLoading: dailyReportsLoading,
-  } = useCollection(dailyWorkReportsQuery);
-  const {
     data: dashboardChatMessagesRaw,
     isLoading: chatDashboardLoading,
   } = useCollection(chatDashboardQuery);
@@ -458,7 +434,6 @@ export default function CompanyDashboard() {
 
   const financeRows = financeRowsRaw ?? [];
   const attendanceRows = attendanceRowsRaw ?? [];
-  const dashboardDailyReports = dashboardDailyReportsRaw ?? [];
   const dashboardChatMessages = dashboardChatMessagesRaw ?? [];
   const attendanceTodayRows = attendanceTodayRaw ?? [];
   const pendingDocuments = useMemo(() => {
@@ -643,39 +618,6 @@ export default function CompanyDashboard() {
     return sum;
   }, [financeRows]);
 
-  const jobsAggregate = useMemo(() => {
-    let count = 0;
-    let totalBudgetNetKc = 0;
-    let totalBudgetGrossKc = 0;
-    let totalPaidNetKc = 0;
-    let totalPaidGrossKc = 0;
-    for (const j of typedJobs) {
-      count += 1;
-      const bd = resolveJobBudgetFromFirestore(j as Record<string, unknown>);
-      if (bd) {
-        totalBudgetNetKc += bd.budgetNet;
-        totalBudgetGrossKc += bd.budgetGross;
-      }
-      const pd = resolveJobPaidFromFirestore(j as Record<string, unknown>);
-      totalPaidNetKc += pd.paidNet;
-      totalPaidGrossKc += pd.paidGross;
-    }
-    return {
-      count,
-      totalBudgetNetKc,
-      totalBudgetGrossKc,
-      totalPaidNetKc: roundMoney2(totalPaidNetKc),
-      totalPaidGrossKc: roundMoney2(totalPaidGrossKc),
-    };
-  }, [typedJobs]);
-
-  const paidToEmployeesCzk = useMemo(() => {
-    const rows = Array.isArray(dashboardDailyReports)
-      ? (dashboardDailyReports as DailyWorkReportMoney[])
-      : [];
-    return sumMoneyForApprovedDailyReports(rows);
-  }, [dashboardDailyReports]);
-
   const unreadEmployeeChatCount = useMemo(() => {
     const rows = Array.isArray(dashboardChatMessages)
       ? dashboardChatMessages
@@ -685,16 +627,6 @@ export default function CompanyDashboard() {
         m.senderRole === "employee" && m.read !== true
     ).length;
   }, [dashboardChatMessages]);
-
-  /** Rozpočty zakázek (bez / s DPH); zaplaceno z účetních příjmů; náklady = schválené výplaty; zisk = hrubé rozpočty minus mzdy (zjednodušený model). */
-  const totalIncomeFromJobsNetCzk = jobsAggregate.totalBudgetNetKc;
-  const totalIncomeFromJobsGrossCzk = jobsAggregate.totalBudgetGrossKc;
-  const totalPaidFromJobsGrossCzk = jobsAggregate.totalPaidGrossKc;
-  const totalRemainingToPayGrossCzk = roundMoney2(
-    totalIncomeFromJobsGrossCzk - totalPaidFromJobsGrossCzk
-  );
-  const totalLaborCostsCzk = paidToEmployeesCzk;
-  const profitCzk = totalIncomeFromJobsGrossCzk - totalLaborCostsCzk;
 
   const [importLeadsRows, setImportLeadsRows] = useState<LeadImportRow[]>([]);
   const [importLeadsLoading, setImportLeadsLoading] = useState(false);

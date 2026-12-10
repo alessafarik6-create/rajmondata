@@ -1,5 +1,7 @@
 "use client";
 
+import { usePortalEmployeeOptions } from "@/hooks/use-portal-employee-options";
+
 import React, {
   useState,
   useEffect,
@@ -289,13 +291,9 @@ function JobsPageContent() {
     return collection(firestore, "companies", companyId, "jobTemplates");
   }, [firestore, companyId]);
 
-  const employeesQuery = useMemoFirebase(() => {
-    if (!firestore || !companyId) return null;
-    return collection(firestore, "companies", companyId, "employees");
-  }, [firestore, companyId]);
 
   const { data: allJobs, isLoading } = useCollection(jobsQuery);
-  const { data: employeesRaw } = useCollection(employeesQuery);
+  const { data: employeesRaw } = usePortalEmployeeOptions(companyId, "jobs");
   const { data: templatesData } = useCollection(templatesQuery);
 
   const customers = useMemo(

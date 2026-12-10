@@ -22,6 +22,7 @@ import {
 } from "@/lib/calendar/calendar-access";
 
 type PortalPermissionsContextValue = {
+  role: string;
   permissions: Record<PortalModuleId, PortalAccessLevel>;
   canRead: (moduleId: PortalModuleId) => boolean;
   canWrite: (moduleId: PortalModuleId) => boolean;
@@ -71,6 +72,7 @@ export function PortalPermissionsProvider(props: {
     });
 
     return {
+      role: normalizedRole,
       permissions,
       canRead: (moduleId) => {
         if (moduleId === "schedule") return calendar.anyView;

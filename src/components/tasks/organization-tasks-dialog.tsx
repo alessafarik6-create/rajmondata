@@ -1,5 +1,7 @@
 "use client";
 
+import { usePortalEmployeeOptions } from "@/hooks/use-portal-employee-options";
+
 import React, { useEffect, useMemo, useState } from "react";
 import {
   useFirestore,
@@ -107,12 +109,8 @@ export function OrganizationTasksDialog({
   const firestore = useFirestore();
   const { toast } = useToast();
 
-  const employeesQuery = useMemoFirebase(() => {
-    if (!firestore || !companyId) return null;
-    return collection(firestore, "companies", companyId, "employees");
-  }, [firestore, companyId]);
 
-  const { data: employeesRaw } = useCollection(employeesQuery);
+  const { data: employeesRaw } = usePortalEmployeeOptions(companyId, "overview", open);
   const usersRaw = useOrganizationTaskAssignees(user, companyId, open && canManage);
   const employeesList = Array.isArray(employeesRaw) ? employeesRaw : [];
 
