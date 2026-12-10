@@ -1,16 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import type { DocumentData, Firestore } from "firebase/firestore";
-import {
-  addDoc,
-  collection,
-  deleteDoc,
-  deleteField,
-  doc,
-  serverTimestamp,
-  updateDoc,
-} from "firebase/firestore";
+import type { User } from "firebase/auth";
 import {
   Dialog,
   DialogContent,
@@ -25,7 +16,6 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
 import type { AnnotationModelDoc, AnnotationModelShape } from "@/lib/annotation-models";
-import { removeUndefinedDeep } from "@/lib/firestore-clean-payload";
 import { Pencil, Trash2 } from "lucide-react";
 
 const SELECT_CLASS =
@@ -54,17 +44,17 @@ const emptyForm = (): FormState => ({
 export function AnnotationModelsSettingsDialog({
   open,
   onOpenChange,
-  firestore,
+  user,
   companyId,
-  userId,
   models,
+  onModelsChanged,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  firestore: Firestore | null;
+  user: User | null;
   companyId: string | null;
-  userId: string | null;
   models: AnnotationModelDoc[];
+  onModelsChanged: () => void;
 }) {
   const { toast } = useToast();
   const [search, setSearch] = useState("");
@@ -102,7 +92,7 @@ export function AnnotationModelsSettingsDialog({
   }, []);
 
   const saveModel = useCallback(async () => {
-    if (!firestore || !companyId || !userId) return;
+    if (!user || !companyId) return;
     const n = form.name.trim();
     if (!n) {
       toast({
@@ -114,46 +104,15 @@ export function AnnotationModelsSettingsDialog({
     }
     setSaving(true);
     try {
-      const ld = form.legendDescription.trim();
-      const nt = form.note.trim();
-
-      if (editingId) {
-        const patch: DocumentData = {
-          organizationId: companyId,
-          name: n,
-          widthMm: Number(form.widthMm) || 0,
-          heightMm: Number(form.heightMm) || 0,
-          shape: form.shape,
-          color: form.color.trim() || "#2563eb",
-          updatedAt: serverTimestamp(),
-          legendDescription: ld ? ld : deleteField(),
-          note: nt ? nt : deleteField(),
-        };
-        await updateDoc(
-          doc(firestore, "annotationModels", editingId),
-          removeUndefinedDeep(patch) as DocumentData
-        );
-        toast({ title: "Model uložen", description: n });
-      } else {
-        const docData: DocumentData = {
-          organizationId: companyId,
-          name: n,
-          widthMm: Number(form.widthMm) || 0,
-          heightMm: Number(form.heightMm) || 0,
-          shape: form.shape,
-          color: form.color.trim() || "#2563eb",
-          updatedAt: serverTimestamp(),
-          createdBy: userId,
-          createdAt: serverTimestamp(),
-        };
-        if (ld) docData.legendDescription = ld;
-        if (nt) docData.note = nt;
-        await addDoc(
-          collection(firestore, "annotationModels"),
-          removeUndefinedDeep(docData) as DocumentData
-        );
-        toast({ title: "Model uložen", description: n });
-      }
+      const token = await user.getIdToken();
+      const response = await fetch(`/api/company/jobs/annotation-models?companyId=${encodeURIComponent(companyId)}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ ...form, name: n, id: editingId ?? undefined }),
+      });
+      if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || "Model se nepodařilo uložit.");
+      onModelsChanged();
+      toast({ title: editingId ? "Model uložen" : "Model vytvořen", description: n });
       setEditingId(null);
       setForm(emptyForm());
     } catch (e) {
@@ -166,15 +125,22 @@ export function AnnotationModelsSettingsDialog({
     } finally {
       setSaving(false);
     }
-  }, [firestore, companyId, userId, form, editingId, toast]);
+  }, [user, companyId, form, editingId, toast, onModelsChanged]);
 
   const removeModel = useCallback(
     async (id: string, name: string) => {
-      if (!firestore || !companyId) return;
+      if (!user || !companyId) return;
       if (!window.confirm(`Smazat model „${name}“?`)) return;
       setDeletingId(id);
       try {
-        await deleteDoc(doc(firestore, "annotationModels", id));
+        const token = await user.getIdToken();
+        const params = new URLSearchParams({ companyId, id });
+        const response = await fetch(`/api/company/jobs/annotation-models?${params}`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || "Model se nepodařilo smazat.");
+        onModelsChanged();
         toast({ title: "Model smazán" });
         if (editingId === id) {
           setEditingId(null);
@@ -190,7 +156,7 @@ export function AnnotationModelsSettingsDialog({
         setDeletingId(null);
       }
     },
-    [firestore, companyId, toast, editingId]
+    [user, companyId, toast, editingId, onModelsChanged]
   );
 
   return (

@@ -1,5 +1,6 @@
 "use client";
 
+import { useJobNotificationContacts } from "@/hooks/use-job-notification-contacts";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Firestore } from "firebase/firestore";
 import {
@@ -3461,16 +3462,8 @@ export function JobMediaSection({
   );
   const { data: jobMembersRaw = [] } = useCollection(jobMembersRef);
 
-  const companyUsersRef = useMemoFirebase(
-    () =>
-      firestore && companyId && canManageFolders && mediaScope === "full"
-        ? query(collection(firestore, "users"), where("companyId", "==", companyId), limit(300))
-        : null,
-    [firestore, companyId, canManageFolders, mediaScope]
-  );
-  const { data: companyUsersRaw = [] } = useCollection(companyUsersRef, {
-    suppressGlobalPermissionError: true,
-  });
+  const { users: companyUsersRaw } =
+    useJobNotificationContacts(user, companyId, canManageFolders && mediaScope === "full");
 
   const emailPresets = useMemo(() => {
     if (!canManageFolders || mediaScope !== "full") return null;

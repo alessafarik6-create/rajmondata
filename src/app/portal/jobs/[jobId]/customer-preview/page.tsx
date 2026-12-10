@@ -1,5 +1,6 @@
 "use client";
 
+import { useJobNotificationContacts } from "@/hooks/use-job-notification-contacts";
 import React, { useMemo } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -10,7 +11,7 @@ import {
   useMemoFirebase,
   useCollection,
 } from "@/firebase";
-import { collection, doc, query, where, limit } from "firebase/firestore";
+import { collection, doc } from "firebase/firestore";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Loader2, ChevronLeft } from "lucide-react";
@@ -65,28 +66,8 @@ export default function AdminCustomerJobPreviewPage() {
   );
   const { data: customerDoc } = useDoc(customerRef);
 
-  const portalCustomerUsersQuery = useMemoFirebase(
-    () =>
-      firestore && crmCustomerId
-        ? query(
-            collection(firestore, "users"),
-            where("customerRecordId", "==", crmCustomerId),
-            where("role", "==", "customer"),
-            limit(1)
-          )
-        : null,
-    [firestore, crmCustomerId]
-  );
-  const { data: portalCustomerUsersRows } = useCollection<{ id?: string }>(
-    portalCustomerUsersQuery,
-    { suppressGlobalPermissionError: true }
-  );
-  const customerPortalUserDocId =
-    portalCustomerUsersRows &&
-    portalCustomerUsersRows[0] &&
-    typeof portalCustomerUsersRows[0].id === "string"
-      ? portalCustomerUsersRows[0].id.trim()
-      : null;
+  const { customerPortalUid: customerPortalUserDocId } =
+    useJobNotificationContacts(user, isOrgAdmin ? companyId : null, false, crmCustomerId);
 
   const photosColRef = useMemoFirebase(
     () =>

@@ -5,8 +5,8 @@
 
 export function isFirestoreIndexError(error: unknown): boolean {
   if (error === null || typeof error !== "object") return false;
-  const e = error as { code?: string; message?: string };
-  if (e.code !== "failed-precondition") return false;
+  const e = error as { code?: string | number; message?: string };
+  if (e.code !== "failed-precondition" && e.code !== 9) return false;
   const m = String(e.message ?? "").toLowerCase();
   if (m.includes("transaction") && m.includes("aborted")) return false;
   return (

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { initializeApp, deleteApp } from "firebase/app";
-import { connectFirestoreEmulator, getFirestore, collection, getDocs, doc, getDoc, setDoc, updateDoc, writeBatch, terminate } from "firebase/firestore";
+import { connectFirestoreEmulator, getFirestore, collection, getDocs, query, where, doc, getDoc, setDoc, updateDoc, writeBatch, terminate } from "firebase/firestore";
 import { initializeApp as initializeAdmin, deleteApp as deleteAdmin } from "firebase-admin/app";
 import { getFirestore as adminFirestore } from "firebase-admin/firestore";
 
@@ -41,6 +41,10 @@ try {
     "společnosti/a": { id: "a", ownerId: "owner-a", ownerUserId: "owner-a", isActive: true },
     "společnosti/b": { id: "b", ownerId: "owner-b", ownerUserId: "owner-b", isActive: true },
     "superadmins/sample": { fixture: true },
+    "helpContent/global": { companyId: "global", module: "jobs", isActive: true },
+    "helpContent/own": { companyId: "a", module: "jobs", isActive: true },
+    "helpContent/inactive": { companyId: "a", module: "jobs", isActive: false },
+    "helpContent/foreign": { companyId: "b", module: "jobs", isActive: true },
   };
   await Promise.all(Object.entries(fixtures).map(([path, value]) => db.doc(path).set(value)));
   const owner = client("owner-a");
@@ -63,6 +67,12 @@ try {
   await denied(getDocs(collection(worker, "companies/a/jobs")));
   await denied(getDoc(doc(owner, "společnosti/b")));
   await denied(getDoc(doc(owner, "superadmins/sample")));
+  const help = (scope) => getDocs(query(collection(owner, "helpContent"),
+    where("companyId", "==", scope), where("isActive", "==", true)));
+  assert.deepEqual((await help("global")).docs.map((d) => d.id), ["global"]);
+  assert.deepEqual((await help("a")).docs.map((d) => d.id), ["own"]);
+  await denied(help("b"));
+  await denied(getDocs(collection(owner, "users")));
   await denied(updateDoc(doc(worker, "users/worker-a"), { role: "admin" }));
   await denied(updateDoc(doc(worker, "users/worker-a"), { companyId: "b" }));
   await denied(updateDoc(doc(owner, "companies/a"), { isActive: false }));

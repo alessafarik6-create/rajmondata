@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { usePathname, useRouter } from "next/navigation";
-import { collection, getDocs, limit, query, where } from "firebase/firestore";
+import { collection, getDocs, query, where } from "firebase/firestore";
 import { BookOpen, Loader2, MapPin, Mic, Send, Sparkles, Square, User } from "lucide-react";
 import { AiAssistantTutorPanel } from "@/components/ai-tutor/ai-assistant-tutor-panel";
 import {
@@ -32,7 +32,6 @@ import { useCompany, useFirestore, useUser } from "@/firebase";
 import { HELP_CONTENT_COLLECTION } from "@/lib/firestore-collections";
 import {
   bestHelpReplyFromRows,
-  chunkFirestoreIn,
   firestoreModuleVariantsForCanonical,
   HELP_CONTENT_FALLBACK,
   mergeHelpRowsByFallbackTiers,
@@ -114,7 +113,7 @@ export function ChatAssistant({ tutorEnabled = true }: ChatAssistantProps) {
   const helpModule = pathnameToHelpModule(pathname);
 
   useEffect(() => {
-    if (!firestore) {
+    if (!firestore || !user?.uid) {
       setHelpRows([]);
       setHelpLoading(false);
       return;
@@ -134,16 +133,17 @@ export function ChatAssistant({ tutorEnabled = true }: ChatAssistantProps) {
         ...firestoreModuleVariantsForCanonical(helpModule),
         ...(helpModule !== "dashboard" ? firestoreModuleVariantsForCanonical("dashboard") : []),
       ]);
-      const chunks = chunkFirestoreIn([...variantSet], 10);
+      const scopes = companyId && companyId !== "global" ? ["global", companyId] : ["global"];
       const rows: HelpContentRow[] = [];
 
       try {
-        for (const modChunk of chunks) {
-          if (modChunk.length === 0) continue;
-          const qy = query(ref, where("isActive", "==", true), where("module", "in", modChunk), limit(200));
+        for (const scope of scopes) {
+          const qy = query(ref, where("isActive", "==", true), where("companyId", "==", scope));
           const snap = await getDocs(qy);
           snap.forEach((d) => {
-            const r = parseHelpContentDoc(d.id, d.data() as Record<string, unknown>);
+            const data = d.data() as Record<string, unknown>;
+            if (!variantSet.has(String(data.module ?? ""))) return;
+            const r = parseHelpContentDoc(d.id, data);
             if (r) rows.push(r);
           });
         }
@@ -160,7 +160,7 @@ export function ChatAssistant({ tutorEnabled = true }: ChatAssistantProps) {
           pathname,
           helpModule,
           moduleVariants: [...variantSet],
-          queryChunks: chunks.length,
+          queryScopes: scopes.length,
           rawDocs: rows.length,
           mergedCount: merged.length,
         });
@@ -173,8 +173,6 @@ export function ChatAssistant({ tutorEnabled = true }: ChatAssistantProps) {
           code: err?.code,
           companyId: companyId ?? null,
           helpModule,
-          hint:
-            "Potřebný index (kolekce helpContent): isActive ASC, module ASC — viz firestore.indexes.json; po deployi vytvoř index ve Firebase Console.",
         });
         helpDebug("query error detail", { error: String(e) });
         if (!cancelled) setHelpRows([]);
@@ -186,7 +184,7 @@ export function ChatAssistant({ tutorEnabled = true }: ChatAssistantProps) {
     return () => {
       cancelled = true;
     };
-  }, [firestore, companyId, helpModule, pathname]);
+  }, [firestore, user?.uid, companyId, helpModule, pathname]);
 
   const scrollToBottom = useCallback(() => {
     requestAnimationFrame(() => {

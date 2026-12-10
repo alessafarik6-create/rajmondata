@@ -1,5 +1,6 @@
 "use client";
 
+import { useJobNotificationContacts } from "@/hooks/use-job-notification-contacts";
 import React, {
   useCallback,
   useEffect,
@@ -1211,19 +1212,27 @@ export function JobDetailPageContent({
   const { data: bankAccounts, isLoading: isLoadingBankAccounts } =
     useCollection<CompanyBankAccountDoc>(bankAccountsColRef);
 
-  const annotationModelsColRef = useMemoFirebase(
-    () =>
-      firestore && companyId
-        ? query(
-            collection(firestore, "annotationModels"),
-            where("organizationId", "==", companyId),
-            limit(500)
-          )
-        : null,
-    [firestore, companyId]
-  );
-  const { data: annotationModelsRaw } =
-    useCollection<AnnotationModelDoc>(annotationModelsColRef);
+  const [annotationModelsRaw, setAnnotationModels] = useState<AnnotationModelDoc[]>([]);
+  const [annotationModelsRevision, setAnnotationModelsRevision] = useState(0);
+  useEffect(() => {
+    setAnnotationModels([]);
+    if (!user || !companyId) return;
+    const controller = new AbortController();
+    void (async () => {
+      const token = await user.getIdToken();
+      const response = await fetch("/api/company/jobs/annotation-models", {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error(`Načtení modelů selhalo (${response.status}).`);
+      const result = await response.json() as { companyId: string; models: AnnotationModelDoc[] };
+      if (!controller.signal.aborted && result.companyId === companyId) setAnnotationModels(result.models);
+    })().catch((error) => {
+      if (!controller.signal.aborted) console.warn("[job annotation models]", error);
+    });
+    return () => controller.abort();
+  }, [user, companyId, annotationModelsRevision]);
+
   const annotationModelsSorted = useMemo(() => {
     const list = (annotationModelsRaw || []).filter((x) => x?.id);
     return [...list].sort((a, b) => {
@@ -1629,28 +1638,8 @@ export function JobDetailPageContent({
   );
   const { data: customer } = useDoc<any>(customerRef);
 
-  const portalCustomerUsersQuery = useMemoFirebase(
-    () =>
-      firestore && customerId
-        ? query(
-            collection(firestore, "users"),
-            where("customerRecordId", "==", String(customerId)),
-            where("role", "==", "customer"),
-            limit(1)
-          )
-        : null,
-    [firestore, customerId]
-  );
-  const { data: portalCustomerUsersRows } = useCollection<{ id?: string }>(
-    portalCustomerUsersQuery,
-    { suppressGlobalPermissionError: true }
-  );
-  const customerPortalUserDocId =
-    portalCustomerUsersRows &&
-    portalCustomerUsersRows[0] &&
-    typeof portalCustomerUsersRows[0].id === "string"
-      ? portalCustomerUsersRows[0].id.trim()
-      : null;
+  const { users: companyUsersForNotifyRaw, customerPortalUid: customerPortalUserDocId } =
+    useJobNotificationContacts(user, companyId, canManageFolders, customerId);
 
   const customerEmailForJob = useMemo(() => {
     const fromCustomer = String(customer?.email ?? "").trim();
@@ -1658,17 +1647,6 @@ export function JobDetailPageContent({
     const j = job as { customerEmail?: string } | null | undefined;
     return String(j?.customerEmail ?? "").trim();
   }, [customer, job]);
-
-  const companyUsersForNotifyQuery = useMemoFirebase(
-    () =>
-      firestore && companyId
-        ? query(collection(firestore, "users"), where("companyId", "==", companyId), limit(300))
-        : null,
-    [firestore, companyId]
-  );
-  const { data: companyUsersForNotifyRaw = [] } = useCollection(companyUsersForNotifyQuery, {
-    suppressGlobalPermissionError: true,
-  });
 
   const jobMembersForNotifyQuery = useMemoFirebase(
     () =>
@@ -10542,10 +10520,10 @@ export function JobDetailPageContent({
       <AnnotationModelsSettingsDialog
         open={annotationModelsSettingsOpen}
         onOpenChange={setAnnotationModelsSettingsOpen}
-        firestore={firestore}
+        user={user ?? null}
         companyId={companyId}
-        userId={user?.uid ?? null}
         models={annotationModelsSorted}
+        onModelsChanged={() => setAnnotationModelsRevision((revision) => revision + 1)}
       />
     </>
   );
