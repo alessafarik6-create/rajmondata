@@ -3,11 +3,11 @@ import { verifyCompanyBearer } from "@/lib/api-company-auth";
 import { computeEffectivePortalAccessForCaller } from "@/lib/portal-effective-access-server";
 import { canAccessPortalModule } from "@/lib/portal-permissions";
 import { resolveCalendarPermissions } from "@/lib/calendar/calendar-access";
-import { canViewEmployeeInDirectory } from "@/lib/employee-directory-visibility";
+import { canViewEmployeeInDirectory, parseEmployeeIsVisibleInDirectory } from "@/lib/employee-directory-visibility";
 import { isEmployeeMembershipRemoved } from "@/lib/employee-membership";
-import { isEmployeeActive } from "@/lib/employee-active";
+import { formatPortalEmployeeListName, isEmployeeActive } from "@/lib/employee-active";
 
-const modules = ["overview", "jobs", "schedule", "chat", "labor"] as const;
+const modules = ["overview", "jobs", "schedule", "chat", "labor", "employees"] as const;
 
 export async function GET(request: Request) {
   try {
@@ -40,7 +40,7 @@ export async function GET(request: Request) {
       )
       .get();
 
-    const employees = snapshot.docs.flatMap((doc) => {
+    const employees = snapshot.docs.flatMap<Record<string, unknown> & { id: string }>((doc) => {
       const row = doc.data();
       if (
         isEmployeeMembershipRemoved(row) ||
@@ -48,6 +48,19 @@ export async function GET(request: Request) {
       ) return [];
 
       const { authUserId, firstName, lastName, displayName, name, jobTitle, position, role, photoURL, profileImage } = row;
+      if (moduleId === "employees") {
+        return [{
+          id: doc.id,
+          displayName: formatPortalEmployeeListName({ firstName, lastName, displayName, name }, doc.id),
+          position: typeof position === "string" && position.trim()
+            ? position
+            : typeof jobTitle === "string" ? jobTitle : "",
+          role: typeof role === "string" ? role : "",
+          isActive: isEmployeeActive(row),
+          isVisible: parseEmployeeIsVisibleInDirectory(row),
+        }];
+      }
+
       return [{
         id: doc.id,
         authUserId, firstName, lastName, displayName, name, jobTitle, position, role, photoURL, profileImage,

@@ -5,7 +5,7 @@ import { collection } from "firebase/firestore";
 import { useCollection, useFirestore, useMemoFirebase, useUser } from "@/firebase";
 import { usePortalPermissionsOptional } from "@/contexts/portal-permissions-context";
 
-type EmployeeOptionsModule = "overview" | "jobs" | "schedule" | "chat" | "labor";
+type EmployeeOptionsModule = "overview" | "jobs" | "schedule" | "chat" | "labor" | "employees";
 type EmployeeOption = Record<string, unknown> & { id: string };
 type OptionsResult = {
   key: string;

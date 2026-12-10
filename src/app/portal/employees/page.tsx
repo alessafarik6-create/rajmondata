@@ -33,6 +33,8 @@ import {
 } from 'lucide-react';
 import Link from "next/link";
 import { useIsBelowLg } from "@/hooks/use-mobile";
+import { usePortalPermissionsOptional } from "@/contexts/portal-permissions-context";
+import { ManagerEmployeeDirectory } from "@/components/employees/manager-employee-directory";
 import { useFirestore, useCollection, useMemoFirebase, useUser, useDoc } from '@/firebase';
 import { collection, doc, updateDoc, serverTimestamp, query, where, limit } from 'firebase/firestore';
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -195,6 +197,13 @@ function employeeTerminalPinActive(emp: Record<string, unknown>): boolean {
 }
 
 export default function EmployeesPage() {
+  const permissions = usePortalPermissionsOptional();
+  if (!permissions) return null;
+  if (permissions.role === "manager") return <ManagerEmployeeDirectory />;
+  return <EmployeeAdministration />;
+}
+
+function EmployeeAdministration() {
   const { user } = useUser();
   const firestore = useFirestore();
   const { toast } = useToast();
@@ -232,7 +241,7 @@ export default function EmployeesPage() {
     return collection(firestore, 'companies', companyId, 'employees');
   }, [firestore, companyId]);
 
-  const { data: employees, isLoading } = useCollection(employeesQuery);
+  const { data: employees, isLoading, error: employeesError } = useCollection(employeesQuery);
   const todayIso = useMemo(
     () => new Date().toISOString().split("T")[0],
     []
@@ -1432,6 +1441,8 @@ export default function EmployeesPage() {
               <div className="flex items-center justify-center py-6">
                 <Loader2 className="h-5 w-5 animate-spin text-orange-400" />
               </div>
+            ) : employeesError ? (
+              <p role="alert" className="text-sm text-red-300">Seznam zaměstnanců se nepodařilo načíst.</p>
             ) : directoryEmployees.length === 0 ? (
               <p className="rounded-md border border-slate-700 bg-slate-900/60 px-3 py-3 text-sm text-slate-300">
                 Zatím nemáte žádné zaměstnance.
@@ -1681,6 +1692,10 @@ export default function EmployeesPage() {
             <div className="flex items-center justify-center p-12">
               <Loader2 className="w-8 h-8 animate-spin text-primary" />
             </div>
+          ) : employeesError ? (
+            <p role="alert" className="px-6 py-12 text-center text-destructive">
+              Seznam zaměstnanců se nepodařilo načíst.
+            </p>
           ) : directoryEmployees.length > 0 ? (
             <Table className="min-w-[880px] w-full">
               <TableHeader>
