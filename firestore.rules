@@ -570,9 +570,8 @@ service cloud.firestore {
     function employeeDirectoryReadAllowed(companyId, empId) {
       let ref = employeeDocRef(companyId, empId);
       let removed = exists(ref) && employeeMembershipRemovedData(get(ref).data);
-      let administrator = isCompanyDocumentOwner(companyId) || userRole() in ['owner', 'admin'];
-      return removed ? administrator || isSuperAdminFirebase() :
-        terminalCompanyMatches(companyId) || administrator || empId == ownEmployeeId() ||
+      return removed ? isSuperAdminFirebase() :
+        terminalCompanyMatches(companyId) || empId == ownEmployeeId() ||
         (employeeDirectoryIsActive(companyId, empId) && employeeDirectoryIsVisible(companyId, empId)) ||
         (exists(ref) && get(ref).data.get('visibleToUserIds', []) is list &&
           request.auth.uid in get(ref).data.get('visibleToUserIds', []));
@@ -990,7 +989,10 @@ service cloud.firestore {
       }
 
       match /employees/{empId} {
-        allow read: if signedIn() && sameCompany(companyId) && employeeDirectoryReadAllowed(companyId, empId);
+        allow read: if signedIn() && sameCompany(companyId) && (
+          userRole() in ['owner', 'admin'] || isCompanyDocumentOwner(companyId) ||
+          employeeDirectoryReadAllowed(companyId, empId)
+        );
         allow write: if signedIn() && sameCompany(companyId) && canPrivilegedWrite();
 
         /** Hash PINu terminálu — pouze Admin SDK / API (klient nesmí číst ani zapisovat). */
@@ -2599,6 +2601,8 @@ service cloud.firestore {
 
       /** Pořadí dashboard boxů — per uživatel v rámci firmy. */
       match /userDashboardLayouts/{layoutId} {
+        allow get: if signedIn() && sameCompany(companyId) && resource == null &&
+          layoutId == request.auth.uid + '_' + companyId;
         allow read: if signedIn() && sameCompany(companyId) &&
           resource.data.userId == request.auth.uid;
         allow create, update: if signedIn() && sameCompany(companyId) &&
@@ -3213,7 +3217,7 @@ service cloud.firestore {
           'search_index', 'organization_backups', 'email_accounts', 'email_messages',
           'productionQrTokens', 'productionQrSessions', 'productionTimeEntryAudits',
           'employee_day_payouts', 'advances', 'payroll_period_payments', 'employee_debts',
-          'employee_debt_payments', 'employee_debt_history'
+          'employee_debt_payments', 'employee_debt_history', 'userDashboardLayouts'
         ]);
       }
 

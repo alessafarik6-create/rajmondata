@@ -16,7 +16,6 @@ import {
   serverTimestamp,
   query,
   limit,
-  where,
   getDoc,
 } from "firebase/firestore";
 import {
@@ -34,6 +33,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Loader2, Pencil, Trash2 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { useOrganizationTaskAssignees } from "@/hooks/use-organization-task-assignees";
 import { NATIVE_SELECT_CLASS } from "@/lib/light-form-control-classes";
 import type { OrganizationTask } from "@/lib/organization-task";
 import { isTaskOpen } from "@/lib/organization-task";
@@ -112,19 +112,8 @@ export function OrganizationTasksDialog({
     return collection(firestore, "companies", companyId, "employees");
   }, [firestore, companyId]);
 
-  const usersQuery = useMemoFirebase(() => {
-    if (!firestore || !companyId) return null;
-    return query(
-      collection(firestore, "users"),
-      where("companyId", "==", companyId),
-      limit(300)
-    );
-  }, [firestore, companyId]);
-
   const { data: employeesRaw } = useCollection(employeesQuery);
-  const { data: usersRaw } = useCollection(usersQuery, {
-    suppressGlobalPermissionError: true,
-  });
+  const usersRaw = useOrganizationTaskAssignees(user, companyId, open && canManage);
   const employeesList = Array.isArray(employeesRaw) ? employeesRaw : [];
 
   const [isEditing, setIsEditing] = useState(false);
@@ -151,7 +140,7 @@ export function OrganizationTasksDialog({
   const assigneeOptions = useMemo(
     () =>
       buildOrgTaskAssigneeOptions({
-        users: Array.isArray(usersRaw) ? usersRaw : [],
+        users: usersRaw,
         employees: employeesList,
         companyOwnerUid,
         alsoIncludeRefs: [assignEmployeeRef, ...multiAssignRefs],

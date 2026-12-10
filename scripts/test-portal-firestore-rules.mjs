@@ -29,15 +29,21 @@ async function denied(operation) {
 try {
   const fixtures = {
     "users/owner-a": { uid: "owner-a", id: "owner-a", role: "owner", companyId: "a", globalRoles: [] },
+    "users/admin-a": { uid: "admin-a", role: "admin", companyId: "a", employeeId: "admin-a", globalRoles: [] },
     "users/worker-a": { uid: "worker-a", id: "worker-a", role: "employee", companyId: "a", employeeId: "worker-a", globalRoles: [] },
     "users/anon-a": { id: "anon-a", role: "owner", companyId: "a", globalRoles: [] },
     "companies/a": { id: "a", ownerId: "owner-a", ownerUserId: "owner-a", isActive: true },
     "companies/a/jobs/fixture": { name: "Fixture" },
     "companies/a/customers/sample": { name: "Fixture" },
+    "companies/a/employees/admin-a": { role: "orgAdmin", isActive: true },
+    "companies/a/employees/hidden": { isActive: false, isVisible: false },
+    "companies/a/employees/removed": { membershipStatus: "removed" },
+    "companies/a/userDashboardLayouts/worker-a_a": { userId: "worker-a", organizationId: "a" },
     "companies/a/employees/worker-a": { isActive: true },
     "companies/a/employees/worker-a/private/settings": { test: true },
     "companies/a/email_accounts/sample/private/settings": { test: true },
     "companies/b": { id: "b", ownerId: "owner-b", ownerUserId: "owner-b", isActive: true },
+    "companies/b/employees/worker-b": { isActive: true },
     "společnosti/a": { id: "a", ownerId: "owner-a", ownerUserId: "owner-a", isActive: true },
     "společnosti/b": { id: "b", ownerId: "owner-b", ownerUserId: "owner-b", isActive: true },
     "superadmins/sample": { fixture: true },
@@ -48,6 +54,7 @@ try {
   };
   await Promise.all(Object.entries(fixtures).map(([path, value]) => db.doc(path).set(value)));
   const owner = client("owner-a");
+  const administrator = client("admin-a");
   const worker = client("worker-a");
   const publicClient = client();
   const anonymous = client("anon-a", "anonymous");
@@ -63,6 +70,25 @@ try {
   for (const name of dashboardCollections) {
     await getDocs(collection(owner, "companies", "a", name));
   }
+  for (const name of dashboardCollections) {
+    await getDocs(collection(administrator, "companies", "a", name));
+  }
+  assert.deepEqual((await getDocs(collection(administrator, "companies/a/employees"))).docs.map((d) => d.id),
+    ["admin-a", "hidden", "removed", "worker-a"]);
+  const adminLayout = doc(administrator, "companies/a/userDashboardLayouts/admin-a_a");
+  assert.equal((await getDoc(adminLayout)).exists(), false);
+  await setDoc(adminLayout, { userId: "admin-a", organizationId: "a", items: [] });
+  assert.equal((await getDoc(adminLayout)).exists(), true);
+  await denied(getDoc(doc(administrator, "companies/a/userDashboardLayouts/worker-a_a")));
+  await denied(getDoc(doc(publicClient, "companies/a/userDashboardLayouts/admin-a_a")));
+  await denied(getDocs(collection(anonymous, "companies/a/employees")));
+  await denied(getDocs(collection(administrator, "users")));
+  await denied(getDoc(doc(worker, "companies/a/userDashboardLayouts/admin-a_a")));
+  await denied(getDocs(collection(administrator, "companies/b/employees")));
+  await denied(getDocs(collection(worker, "companies/a/employees")));
+  await denied(getDoc(doc(worker, "companies/a/employees/hidden")));
+  await denied(getDoc(doc(worker, "companies/a/employees/removed")));
+  assert.equal((await getDoc(doc(worker, "companies/a/employees/worker-a"))).exists(), true);
   await denied(getDocs(collection(owner, "companies/b/jobs")));
   await denied(getDocs(collection(worker, "companies/a/jobs")));
   await denied(getDoc(doc(owner, "společnosti/b")));

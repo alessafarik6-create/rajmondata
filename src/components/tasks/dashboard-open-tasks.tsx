@@ -8,10 +8,11 @@ import {
   useMemoFirebase,
   useUser,
 } from "@/firebase";
-import { collection, query, limit, where } from "firebase/firestore";
+import { collection, query, limit } from "firebase/firestore";
 import { Button } from "@/components/ui/button";
 import { Loader2, ListTodo } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { useOrganizationTaskAssignees } from "@/hooks/use-organization-task-assignees";
 import { jobTaskPriorityLabel } from "@/lib/job-task-types";
 import type { JobTaskPriority } from "@/lib/job-task-types";
 import type { OrganizationTask } from "@/lib/organization-task";
@@ -118,24 +119,13 @@ export function DashboardOpenTasks({
     return collection(firestore, "companies", companyId, "employees");
   }, [firestore, companyId]);
 
-  const usersQuery = useMemoFirebase(() => {
-    if (!firestore || !companyId) return null;
-    return query(
-      collection(firestore, "users"),
-      where("companyId", "==", companyId),
-      limit(300)
-    );
-  }, [firestore, companyId]);
-
   const { data: employeesRaw } = useCollection(employeesQuery);
-  const { data: usersRaw } = useCollection(usersQuery, {
-    suppressGlobalPermissionError: true,
-  });
+  const usersRaw = useOrganizationTaskAssignees(user, companyId, useMergedTasks);
 
   const assigneeOptions = useMemo(
     () =>
       buildOrgTaskAssigneeOptions({
-        users: Array.isArray(usersRaw) ? usersRaw : [],
+        users: usersRaw,
         employees: Array.isArray(employeesRaw) ? employeesRaw : [],
         companyOwnerUid,
       }),
