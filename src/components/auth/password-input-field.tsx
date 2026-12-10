@@ -76,7 +76,7 @@ export function PasswordInputField({
           onClick={() => setShow((s) => !s)}
           disabled={disabled}
           aria-label={show ? "Skrýt heslo" : "Zobrazit heslo"}
-          tabIndex={-1}
+          aria-controls={id}
         >
           {show ? <EyeOff className="h-4 w-4" aria-hidden /> : <Eye className="h-4 w-4" aria-hidden />}
         </Button>

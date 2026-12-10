@@ -5,6 +5,7 @@ import { useFirebase } from "@/firebase";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { PasswordInputField } from "@/components/auth/password-input-field";
 import {
   Card,
   CardContent,
@@ -344,20 +345,14 @@ export default function LoginPage() {
                 />
               </div>
 
-              <div className="space-y-2">
-                <Label htmlFor="password" className="text-slate-800 font-medium">
-                  {labelPassword}
-                </Label>
-                <Input
-                  id="password"
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="min-h-11 border-slate-300 bg-white text-slate-900 placeholder:text-slate-400"
-                  autoComplete="current-password"
-                  required
-                />
-              </div>
+              <PasswordInputField
+                id="password"
+                label={labelPassword}
+                value={password}
+                onChange={setPassword}
+                autoComplete="current-password"
+                variant="publicAuth"
+              />
 
               <div className="flex justify-end">
                 <button
