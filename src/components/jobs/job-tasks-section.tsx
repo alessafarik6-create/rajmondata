@@ -1,5 +1,7 @@
 "use client";
 
+import { usePortalEmployeeOptions } from "@/hooks/use-portal-employee-options";
+
 import React, { useMemo, useState } from "react";
 import type { User } from "firebase/auth";
 import {
@@ -12,7 +14,7 @@ import {
 } from "firebase/firestore";
 import { useFirestore, useCollection, useMemoFirebase, useDoc } from "@/firebase";
 import { logActivitySafe } from "@/lib/activity-log";
-import { filterEmployeesForAssignment } from "@/lib/employee-active";
+import { filterEmployeesForAssignment, formatPortalEmployeeListName } from "@/lib/employee-active";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -105,25 +107,13 @@ export function JobTasksSection({ companyId, jobId, user, canEdit, layout = "def
   );
   const { data: actorProfile } = useDoc(actorRef);
 
-  const employeesCol = useMemoFirebase(
-    () =>
-      firestore && companyId
-        ? collection(firestore, "companies", companyId, "employees")
-        : null,
-    [firestore, companyId]
-  );
-  const { data: employeesRaw } = useCollection(employeesCol);
+  const { data: employeesRaw, error: employeesError, isLoading: employeesLoading } =
+    usePortalEmployeeOptions(companyId, "jobs");
   const employeeNameById = useMemo(() => {
     const m = new Map<string, string>();
     const list = Array.isArray(employeesRaw) ? employeesRaw : [];
-    for (const e of list as {
-      id?: string;
-      firstName?: string;
-      lastName?: string;
-    }[]) {
-      const id = String(e?.id ?? "");
-      if (!id) continue;
-      m.set(id, `${e.firstName ?? ""} ${e.lastName ?? ""}`.trim() || id);
+    for (const employee of list) {
+      m.set(employee.id, formatPortalEmployeeListName(employee, employee.id));
     }
     return m;
   }, [employeesRaw]);
@@ -676,8 +666,11 @@ export function JobTasksSection({ companyId, jobId, user, canEdit, layout = "def
                   value={assignEmployeeId}
                   onChange={(e) => setAssignEmployeeId(e.target.value)}
                   aria-label="Zaměstnanec"
+                  disabled={employeesLoading || Boolean(employeesError)}
                 >
-                  <option value="">— vyberte —</option>
+                  <option value="">
+                    {employeesError ? "Pracovníky se nepodařilo načíst" : employeesLoading ? "Načítám pracovníky…" : "— vyberte —"}
+                  </option>
                   {assignableEmployees
                     .filter((e) => Boolean((e as { id?: string }).id))
                     .map((e) => {
@@ -688,8 +681,7 @@ export function JobTasksSection({ companyId, jobId, user, canEdit, layout = "def
                       };
                       return (
                         <option key={r.id} value={String(r.id)}>
-                          {`${r.firstName ?? ""} ${r.lastName ?? ""}`.trim() ||
-                            r.id}
+                          {formatPortalEmployeeListName(r, r.id)}
                         </option>
                       );
                     })}

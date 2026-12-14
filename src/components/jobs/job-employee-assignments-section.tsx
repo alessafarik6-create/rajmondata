@@ -1,5 +1,7 @@
 "use client";
 
+import { usePortalEmployeeOptions } from "@/hooks/use-portal-employee-options";
+
 import React, { useCallback, useMemo, useState } from "react";
 import type { User } from "firebase/auth";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -122,15 +124,8 @@ export function JobEmployeeAssignmentsSection({
     );
   }, [jobRecord?.employeeAssignmentResponses]);
 
-  const employeesCol = useMemoFirebase(
-    () =>
-      firestore && companyId
-        ? collection(firestore, "companies", companyId, "employees")
-        : null,
-    [firestore, companyId]
-  );
-  const { data: employeesRaw, isLoading: empLoading } =
-    useCollection(employeesCol);
+  const { data: employeesRaw, error: employeesError, isLoading: empLoading } =
+    usePortalEmployeeOptions(companyId, "jobs");
 
   const membersCol = useMemoFirebase(
     () =>
@@ -454,7 +449,11 @@ export function JobEmployeeAssignmentsSection({
             </div>
           </div>
           <ul className="flex-1 overflow-y-auto border rounded-md divide-y min-h-[8rem]">
-            {assignCandidates.length === 0 ? (
+            {employeesError ? (
+              <li role="alert" className="p-4 text-xs text-destructive text-center">
+                Seznam pracovníků se nepodařilo načíst.
+              </li>
+            ) : assignCandidates.length === 0 ? (
               <li className="p-4 text-xs text-muted-foreground text-center">
                 Žádní zaměstnanci k výběru.
               </li>

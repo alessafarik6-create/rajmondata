@@ -1,5 +1,7 @@
 "use client";
 
+import { usePortalEmployeeOptions } from "@/hooks/use-portal-employee-options";
+
 import React, { useEffect, useMemo, useState } from "react";
 import {
   collection,
@@ -26,7 +28,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { parseJobProductionSettings, type ProductionCustomerDisplayMode } from "@/lib/job-production-settings";
-import { filterEmployeesForAssignment, isEmployeeActive } from "@/lib/employee-active";
+import { filterEmployeesForAssignment, formatPortalEmployeeListName, isEmployeeActive } from "@/lib/employee-active";
 
 type EmployeeRow = { id: string; firstName?: string; lastName?: string; email?: string };
 type FolderRow = {
@@ -52,11 +54,8 @@ export function JobProductionTeamSection(props: {
   const { toast } = useToast();
   const settings = useMemo(() => parseJobProductionSettings(job), [job]);
 
-  const empCol = useMemoFirebase(
-    () => collection(firestore, "companies", companyId, "employees"),
-    [firestore, companyId]
-  );
-  const { data: employeesRaw } = useCollection(empCol);
+  const { data: employeesRaw, error: employeesError, isLoading: employeesLoading } =
+    usePortalEmployeeOptions(companyId, "jobs");
   const employees = useMemo(() => {
     const list = Array.isArray(employeesRaw) ? employeesRaw : [];
     const assignable = filterEmployeesForAssignment(list, {
@@ -66,8 +65,7 @@ export function JobProductionTeamSection(props: {
       .filter((e): e is EmployeeRow & { id: string } => !!e && typeof (e as { id?: string }).id === "string")
       .map((e) => ({
         id: e.id,
-        label:
-          `${e.firstName ?? ""} ${e.lastName ?? ""}`.trim() || e.email || e.id,
+        label: formatPortalEmployeeListName(e, e.id),
         inactive: !isEmployeeActive(e),
       }))
       .sort((a, b) => a.label.localeCompare(b.label, "cs"));
@@ -225,7 +223,11 @@ export function JobProductionTeamSection(props: {
                 : "max-h-48 space-y-2 overflow-y-auto"
             )}
           >
-            {employees.length === 0 ? (
+            {employeesError ? (
+              <p role="alert" className="text-xs text-destructive">Seznam pracovníků se nepodařilo načíst.</p>
+            ) : employeesLoading ? (
+              <p role="status" className="text-xs text-muted-foreground">Načítám pracovníky…</p>
+            ) : employees.length === 0 ? (
               <p className="text-xs text-slate-500">Žádní zaměstnanci.</p>
             ) : (
               employees.map((e) => (

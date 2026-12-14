@@ -7,7 +7,7 @@ import { canViewEmployeeInDirectory, parseEmployeeIsVisibleInDirectory } from "@
 import { isEmployeeMembershipRemoved } from "@/lib/employee-membership";
 import { formatPortalEmployeeListName, isEmployeeActive } from "@/lib/employee-active";
 
-const modules = ["overview", "jobs", "schedule", "chat", "labor", "employees"] as const;
+const modules = ["overview", "jobs", "schedule", "chat", "labor", "employees", "leads"] as const;
 
 export async function GET(request: Request) {
   try {
@@ -34,7 +34,8 @@ export async function GET(request: Request) {
 
     const snapshot = await db.collection("companies").doc(caller.companyId).collection("employees")
       .select(
-        "authUserId", "firstName", "lastName", "displayName", "name", "jobTitle", "position",
+        "authUserId", "userId", "firstName", "lastName", "displayName", "name", "fullName",
+        "jobTitle", "position",
         "role", "photoURL", "profileImage", "isActive", "isVisible", "visibleToUserIds",
         "active", "archived", "deletedAt", "isDeleted", "membershipStatus"
       )
@@ -58,6 +59,16 @@ export async function GET(request: Request) {
           role: typeof role === "string" ? role : "",
           isActive: isEmployeeActive(row),
           isVisible: parseEmployeeIsVisibleInDirectory(row),
+        }];
+      }
+
+      if (moduleId === "leads") {
+        return [{
+          id: doc.id,
+          authUserId: authUserId ?? row.userId,
+          firstName, lastName, displayName,
+          name: name ?? row.fullName,
+          isActive: isEmployeeActive(row),
         }];
       }
 

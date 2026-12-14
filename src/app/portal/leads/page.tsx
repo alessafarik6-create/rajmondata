@@ -1,5 +1,7 @@
 "use client";
 
+import { usePortalEmployeeOptions } from "@/hooks/use-portal-employee-options";
+
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -302,11 +304,6 @@ export default function PortalLeadsPage() {
     );
   }, [firestore, companyId]);
 
-  const employeesQuery = useMemoFirebase(() => {
-    if (!firestore || !companyId) return null;
-    return collection(firestore, "companies", companyId, "employees");
-  }, [firestore, companyId]);
-
   const customersQuery = useMemoFirebase(() => {
     if (!firestore || !companyId) return null;
     return collection(firestore, "companies", companyId, "customers");
@@ -340,7 +337,7 @@ export default function PortalLeadsPage() {
     error: leadRemindersError,
     isIndexPending: leadRemindersIndexPending,
   } = useCollection(leadRemindersQuery);
-  const { data: employeesRaw } = useCollection(employeesQuery);
+  const { data: employeesRaw } = usePortalEmployeeOptions(companyId, "leads");
   const { data: customersRaw } = useCollection(customersQuery);
   const { data: offerTemplatesRaw } = useCollection(offerTemplatesQuery);
   const { data: inquiryOffersRaw } = useCollection(inquiryOffersQuery);
@@ -444,7 +441,9 @@ export default function PortalLeadsPage() {
       const authUserId = String(row.authUserId ?? row.userId ?? "").trim();
       if (!authUserId) continue;
       const label =
-        String(row.displayName ?? row.name ?? row.fullName ?? "").trim() || "Zaměstnanec";
+        String(row.displayName ?? row.name ?? row.fullName ?? "").trim() ||
+        [row.firstName, row.lastName].filter(Boolean).join(" ").trim() ||
+        "Zaměstnanec";
       out.push({ authUserId, label });
     }
     out.sort((a, b) => a.label.localeCompare(b.label, "cs"));
