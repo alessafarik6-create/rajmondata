@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { initializeApp, deleteApp } from "firebase/app";
-import { connectFirestoreEmulator, getFirestore, collection, getDocs, query, where, doc, getDoc, setDoc, updateDoc, writeBatch, terminate } from "firebase/firestore";
+import { connectFirestoreEmulator, getFirestore, collection, getDocs, query, where, doc, getDoc, setDoc, updateDoc, writeBatch, runTransaction, serverTimestamp, terminate } from "firebase/firestore";
 import { initializeApp as initializeAdmin, deleteApp as deleteAdmin } from "firebase-admin/app";
 import { getFirestore as adminFirestore } from "firebase-admin/firestore";
 
@@ -126,6 +126,33 @@ try {
   registration.set(doc(fresh, "users/new-owner/company_roles/registered"), { role: "owner" });
   await registration.commit();
   assert.equal((await getDoc(doc(fresh, "companies/registered"))).data().id, "registered");
+  for (const [uid, level] of [["invoice-manager", "write"], ["invoice-reader", "read"]]) {
+    const employee = { role: "manager", isActive: true, portalModulePermissions: { invoices: level } };
+    await db.doc(`users/${uid}`).set({ role: "manager", companyId: "a", employeeId: uid });
+    await db.doc(`companies/a/employees/${uid}`).set(employee);
+  }
+  const issueInvoice = (firestore, uid, companyId, invoiceId) => runTransaction(firestore, async (tx) => {
+    const counter = doc(firestore, `companies/${companyId}/settings/documentCounters`);
+    const value = Number((await tx.get(counter)).data()?.ZF_2026 ?? 0);
+    tx.set(counter, { ZF_2026: value + 1, updatedAt: serverTimestamp() }, { merge: true });
+    tx.set(doc(firestore, `companies/${companyId}/invoices/${invoiceId}`), {
+      companyId, jobId: "fixture", type: "advance_invoice", createdBy: uid,
+    });
+    tx.set(doc(firestore, `companies/${companyId}/jobs/fixture/billingDocuments/${invoiceId}`), {
+      companyId, jobId: "fixture", invoiceId, kind: "advance_invoice", createdBy: uid,
+    });
+  });
+  const invoiceManager = client("invoice-manager");
+  const invoiceReader = client("invoice-reader");
+  await issueInvoice(invoiceManager, "invoice-manager", "a", "issued-fixture");
+  await denied(issueInvoice(invoiceReader, "invoice-reader", "a", "denied-fixture"));
+  await denied(setDoc(doc(invoiceReader, "companies/a/invoices/direct-denied"), { companyId: "a" }));
+  await denied(issueInvoice(invoiceManager, "invoice-manager", "b", "foreign-fixture"));
+  await denied(issueInvoice(publicClient, "public", "a", "public-fixture"));
+  assert.equal((await db.doc("companies/a/settings/documentCounters").get()).data().ZF_2026, 1);
+  assert.equal((await db.doc("companies/a/invoices/issued-fixture").get()).exists, true);
+  assert.equal((await db.doc("companies/a/jobs/fixture/billingDocuments/issued-fixture").get()).exists, true);
+  assert.equal((await db.doc("companies/a/invoices/denied-fixture").get()).exists, false);
   console.log("Firestore tenant, registration, profile and private-data checks passed.");
 } finally {
   await Promise.all(clients.map(terminate));

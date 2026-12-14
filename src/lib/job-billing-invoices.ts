@@ -52,7 +52,7 @@ import {
 } from "@/lib/jobs/job-financial-settlement";
 import type { JobWorkBudgetAdvanceDoc } from "@/lib/work-budget-advances";
 import type { JobWorkBudgetItemDoc } from "@/lib/work-budget-types";
-import { allocateNextDocumentNumber } from "@/lib/invoice-number-series";
+import { allocateDocumentNumberInTransaction, allocateNextDocumentNumber } from "@/lib/invoice-number-series";
 import {
   type OrgBankAccountRow,
   buildInvoicePaymentQr,
@@ -614,110 +614,113 @@ export async function createManualAdvanceInvoice(params: {
   }
   const vatRateDoc = representativeVatRate(rows);
 
-  const issueDate = new Date().toISOString().slice(0, 10);
+  const issuedAt = new Date();
+  const issueDate = issuedAt.toISOString().slice(0, 10);
   const due = new Date();
   due.setDate(due.getDate() + 14);
   const dueDate = due.toISOString().slice(0, 10);
   const taxSupplyDate =
     (params.taxSupplyDate && params.taxSupplyDate.trim()) || issueDate;
 
-  const invoiceNumber = await allocateNextDocumentNumber(
-    params.firestore,
-    params.companyId,
-    "ZF"
-  );
-  const c = params.primaryWorkContract ?? null;
-  const vs = resolveInvoiceVariableSymbol({
-    contractNumber: c?.contractNumber,
-    invoiceNumber,
-  });
-  const bankSnap = resolvePaymentAccount({
-    bankAccounts: params.orgBankAccounts ?? [],
-    overrideBankAccountId: params.overrideBankAccountId,
-    contract: c,
-    job: params.jobBank ?? null,
-    legacyCompanyBankLine: params.legacyCompanyBankAccount ?? null,
-  });
-  const bankText = formatBankBlockPlainLines(bankSnap, {
-    variableSymbol: vs,
-    amountGross,
-    dueDate,
-    currency: "CZK",
-  });
+  return runTransaction(params.firestore, async (tx) => {
+    const invoiceNumber = await allocateDocumentNumberInTransaction(
+      tx,
+      params.firestore,
+      params.companyId,
+      "ZF",
+      issuedAt.getFullYear()
+    );
+    const c = params.primaryWorkContract ?? null;
+    const vs = resolveInvoiceVariableSymbol({
+      contractNumber: c?.contractNumber,
+      invoiceNumber,
+    });
+    const bankSnap = resolvePaymentAccount({
+      bankAccounts: params.orgBankAccounts ?? [],
+      overrideBankAccountId: params.overrideBankAccountId,
+      contract: c,
+      job: params.jobBank ?? null,
+      legacyCompanyBankLine: params.legacyCompanyBankAccount ?? null,
+    });
+    const bankText = formatBankBlockPlainLines(bankSnap, {
+      variableSymbol: vs,
+      amountGross,
+      dueDate,
+      currency: "CZK",
+    });
 
-  const recipient = resolveInvoiceRecipient({
-    contractCustomerBlock: c?.client,
-    fallbackCustomerName: params.customerName,
-    customerAddressLines: params.customerAddressLines,
-    customerPhone: params.customerPhone,
-    customerEmail: params.customerEmail,
-    customerIco: params.customerIco,
-    customerDic: params.customerDic,
-    supplierNameToAvoid: params.supplierName,
-  });
-  const customerParty = formatCustomerPartyLines(
-    recipient.customerName,
-    recipient.customerAddressLines,
-    recipient.customerPhone,
-    recipient.customerEmail,
-    recipient.customerIco,
-    recipient.customerDic
-  );
-  const supplierParty = formatSupplierPartyLines({
-    companyName: params.supplierName,
-    addressLines: params.supplierAddressLines || "",
-    ico: params.supplierIco,
-    dic: params.supplierDic,
-  });
+    const recipient = resolveInvoiceRecipient({
+      contractCustomerBlock: c?.client,
+      fallbackCustomerName: params.customerName,
+      customerAddressLines: params.customerAddressLines,
+      customerPhone: params.customerPhone,
+      customerEmail: params.customerEmail,
+      customerIco: params.customerIco,
+      customerDic: params.customerDic,
+      supplierNameToAvoid: params.supplierName,
+    });
+    const customerParty = formatCustomerPartyLines(
+      recipient.customerName,
+      recipient.customerAddressLines,
+      recipient.customerPhone,
+      recipient.customerEmail,
+      recipient.customerIco,
+      recipient.customerDic
+    );
+    const supplierParty = formatSupplierPartyLines({
+      companyName: params.supplierName,
+      addressLines: params.supplierAddressLines || "",
+      ico: params.supplierIco,
+      dic: params.supplierDic,
+    });
 
-  const allSameVat = rows.every((r) => r.vatRate === rows[0].vatRate);
-  const qr = buildInvoicePaymentQr({
-    iban: bankSnap.iban,
-    bankAccountNumber: bankSnap.bankAccountNumber,
-    bankCode: bankSnap.bankCode,
-    amountGross,
-    variableSymbol: vs,
-    message: paymentMessageForInvoice(invoiceNumber, params.jobName),
-  });
+    const allSameVat = rows.every((r) => r.vatRate === rows[0].vatRate);
+    const qr = buildInvoicePaymentQr({
+      iban: bankSnap.iban,
+      bankAccountNumber: bankSnap.bankAccountNumber,
+      bankCode: bankSnap.bankCode,
+      amountGross,
+      variableSymbol: vs,
+      message: paymentMessageForInvoice(invoiceNumber, params.jobName),
+    });
 
-  const html = buildAdvanceInvoiceHtml({
-    logoUrl: params.logoUrl ?? null,
-    title: "Zálohová faktura",
-    supplierName: params.supplierName,
-    supplierAddressText: supplierParty,
-    customerName: recipient.customerName,
-    customerAddressText: customerParty,
-    invoiceNumber,
-    issueDate,
-    taxSupplyDate,
-    dueDate,
-    jobName: params.jobName,
-    contractNumber: c?.contractNumber != null ? String(c.contractNumber) : null,
-    variableSymbol: vs,
-    bankAccountText: bankText,
-    paymentDueDate: dueDate,
-    paymentQrUrl: qr?.warning ? null : qr?.qrUrl ?? null,
-    paymentQrWarning: qr?.warning ?? null,
-    items: rows,
-    amountNet,
-    vatAmount,
-    amountGross,
-    primaryVatRateLabel: allSameVat ? `${rows[0].vatRate}` : "smíšené",
-    note: "Vlastní zálohová faktura.",
-  });
+    const html = buildAdvanceInvoiceHtml({
+      logoUrl: params.logoUrl ?? null,
+      title: "Zálohová faktura",
+      supplierName: params.supplierName,
+      supplierAddressText: supplierParty,
+      customerName: recipient.customerName,
+      customerAddressText: customerParty,
+      invoiceNumber,
+      issueDate,
+      taxSupplyDate,
+      dueDate,
+      jobName: params.jobName,
+      contractNumber: c?.contractNumber != null ? String(c.contractNumber) : null,
+      variableSymbol: vs,
+      bankAccountText: bankText,
+      paymentDueDate: dueDate,
+      paymentQrUrl: qr?.warning ? null : qr?.qrUrl ?? null,
+      paymentQrWarning: qr?.warning ?? null,
+      items: rows,
+      amountNet,
+      vatAmount,
+      amountGross,
+      primaryVatRateLabel: allSameVat ? `${rows[0].vatRate}` : "smíšené",
+      note: "Vlastní zálohová faktura.",
+    });
 
-  const invRef = doc(collection(params.firestore, "companies", params.companyId, "invoices"));
-  const billingMirrorRef = doc(
-    params.firestore,
-    "companies",
-    params.companyId,
-    "jobs",
-    params.jobId,
-    "billingDocuments",
-    invRef.id
-  );
+    const invRef = doc(collection(params.firestore, "companies", params.companyId, "invoices"));
+    const billingMirrorRef = doc(
+      params.firestore,
+      "companies",
+      params.companyId,
+      "jobs",
+      params.jobId,
+      "billingDocuments",
+      invRef.id
+    );
 
-  await runTransaction(params.firestore, async (tx) => {
     tx.set(invRef, {
       type: JOB_INVOICE_TYPES.ADVANCE,
       organizationId: params.companyId,
@@ -770,9 +773,8 @@ export async function createManualAdvanceInvoice(params: {
       createdAt: serverTimestamp(),
       createdBy: params.userId,
     });
+    return { invoiceId: invRef.id, invoiceNumber, pdfHtml: html };
   });
-
-  return { invoiceId: invRef.id, invoiceNumber, pdfHtml: html };
 }
 
 export async function updateAdvanceInvoiceItems(params: {

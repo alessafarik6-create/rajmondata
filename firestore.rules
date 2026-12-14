@@ -51,6 +51,12 @@ service cloud.firestore {
       return userRole() in ['owner', 'admin', 'manager', 'accountant'];
     }
 
+    function canCreateCompanyInvoice(companyId) {
+      let role = userRole();
+      return role in ['owner', 'admin'] ||
+        (role == 'manager' && employeePortalModuleWriteFromMatrix(companyId, 'invoices'));
+    }
+
     /** Zápis dat firmy — účetní má pouze náhled (READ), ne CREATE/UPDATE/DELETE. */
     function canPrivilegedWrite() {
       return userRole() in ['owner', 'admin', 'manager'];
@@ -2052,11 +2058,11 @@ service cloud.firestore {
         match /billingDocuments/{docId} {
           allow read: if terminalCompanyMatches(companyId) ||
             jobFinancialReadAccess(companyId, jobId);
-          allow create: if signedIn() && sameCompany(companyId) && isPrivileged() &&
-            jobDetailReadAccess(companyId, jobId) &&
+          allow create: if sameCompany(companyId) && canCreateCompanyInvoice(companyId) &&
             request.resource.data.companyId == companyId &&
             request.resource.data.jobId == jobId &&
-            request.resource.data.invoiceId is string &&
+            request.resource.data.invoiceId == docId &&
+            request.resource.data.createdBy == request.auth.uid &&
             request.resource.data.kind in ['advance_invoice', 'tax_receipt_received_payment', 'final_invoice'];
           allow update, delete: if false;
         }
@@ -3183,6 +3189,10 @@ service cloud.firestore {
         allow create, update, delete: if false;
       }
 
+      match /invoices/{invoiceId} {
+        allow create: if sameCompany(companyId) && canCreateCompanyInvoice(companyId);
+      }
+
       /**
        * Historie odeslání e-mailu u faktury (zápis Admin SDK po úspěchu).
        * companies/{companyId}/invoices/{invoiceId}/emailOutboundHistory/{entryId}
@@ -3224,7 +3234,10 @@ service cloud.firestore {
       match /{legacyCollection}/{legacyDoc} {
         allow read: if legacyCollection != 'jobs' && legacyCollectionAllowed(legacyCollection) &&
           signedIn() && sameCompany(companyId) && isPrivileged();
-        allow write: if legacyCollection != 'jobs' && legacyCollectionAllowed(legacyCollection) &&
+        allow create: if !(legacyCollection in ['jobs', 'invoices']) &&
+          legacyCollectionAllowed(legacyCollection) && signedIn() &&
+          sameCompany(companyId) && canPrivilegedWrite();
+        allow update, delete: if legacyCollection != 'jobs' && legacyCollectionAllowed(legacyCollection) &&
           signedIn() && sameCompany(companyId) && canPrivilegedWrite();
       }
 
@@ -3234,6 +3247,7 @@ service cloud.firestore {
           signedIn() && sameCompany(companyId) && isPrivileged();
         allow write: if legacyCollectionAllowed(legacyCollection) &&
           !(legacyCollection == 'employees' && nestedCollection == 'private') &&
+          !(legacyCollection == 'jobs' && nestedCollection == 'billingDocuments') &&
           signedIn() && sameCompany(companyId) && canPrivilegedWrite();
       }
     }

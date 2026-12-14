@@ -3,7 +3,7 @@
  * Ukládá se do companies/{companyId}/settings/documentCounters
  */
 
-import type { Firestore } from "firebase/firestore";
+import type { Firestore, Transaction } from "firebase/firestore";
 import { doc, runTransaction, serverTimestamp } from "firebase/firestore";
 
 export type InvoiceSeriesKey = "ZF" | "DD" | "FV" | "FA" | "OBJ";
@@ -23,31 +23,28 @@ export async function allocateNextDocumentNumber(
   companyId: string,
   series: InvoiceSeriesKey
 ): Promise<string> {
-  const y = new Date().getFullYear();
-  const key = fieldKey(series, y);
-  const ref = doc(
-    firestore,
-    "companies",
-    companyId,
-    "settings",
-    COUNTERS_DOC
+  return runTransaction(firestore, (tx) =>
+    allocateDocumentNumberInTransaction(tx, firestore, companyId, series)
   );
+}
 
-  const next = await runTransaction(firestore, async (tx) => {
-    const snap = await tx.get(ref);
-    const data = snap.exists() ? (snap.data() as Record<string, unknown>) : {};
-    const cur = Number(data[key]) || 0;
-    const n = cur + 1;
-    tx.set(
-      ref,
-      {
-        [key]: n,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-    return n;
-  });
+export async function allocateDocumentNumberInTransaction(
+  tx: Transaction,
+  firestore: Firestore,
+  companyId: string,
+  series: InvoiceSeriesKey,
+  year = new Date().getFullYear()
+): Promise<string> {
+  const key = fieldKey(series, year);
+  const ref = doc(firestore, "companies", companyId, "settings", COUNTERS_DOC);
+  const snap = await tx.get(ref);
+  const data = snap.exists() ? snap.data() : {};
+  const next = (Number(data[key]) || 0) + 1;
 
-  return `${series}-${y}-${String(next).padStart(3, "0")}`;
+  tx.set(ref, {
+    [key]: next,
+    updatedAt: serverTimestamp(),
+  }, { merge: true });
+
+  return `${series}-${year}-${String(next).padStart(3, "0")}`;
 }

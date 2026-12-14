@@ -1298,7 +1298,11 @@ export function JobDetailPageContent({
     canExport: canExportJobsModule,
   } = usePortalModuleAccess("jobs");
   const { canExport: canExportFinanceModule } = usePortalModuleAccess("finance");
-  const { canExport: canExportInvoicesModule } = usePortalModuleAccess("invoices");
+  const {
+    canExport: canExportInvoicesModule,
+    canRead: canReadInvoicesModule,
+    canWrite: canWriteInvoicesModule,
+  } = usePortalModuleAccess("invoices");
   const { canExport: canExportDocumentsModule } = usePortalModuleAccess("documents");
   const { canExport: canExportLaborModule } = usePortalModuleAccess("labor");
   const { canExport: canExportScheduleModule } = usePortalModuleAccess("schedule");
@@ -11821,7 +11825,7 @@ export function JobDetailPageContent({
           </div>
         </JobDetailDeepSection>
 
-        {companyId && jobFirestoreId ? (
+        {companyId && jobFirestoreId && canReadInvoicesModule ? (
           <JobDetailDeepSection
             id="invoices"
             title="Fakturace zakázky"
@@ -11849,8 +11853,8 @@ export function JobDetailPageContent({
                 "Organizace"
               }
               user={user}
-              canManage={canManageFolders}
-              canSoftDeleteInvoices={isOrgOwnerAdmin}
+              canManage={canWriteInvoicesModule}
+              canSoftDeleteInvoices={isOrgOwnerAdmin && canWriteInvoicesModule}
               jobStatus={
                 job && typeof (job as { status?: string }).status === "string"
                   ? String((job as { status: string }).status)
