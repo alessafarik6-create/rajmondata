@@ -118,7 +118,8 @@ import {
 } from "@/lib/employee-day-payout";
 import { getPaymentBadgeLabel } from "@/lib/payroll-entry-display";
 import { buildPayrollOverviewRows } from "@/lib/payroll-overview-compute";
-import { PayrollHoursBySourceCard } from "@/components/labor/payroll-hours-by-source-card";
+import { PayrollHoursBySourceCard, usePayrollWorkStatement } from "@/components/labor/payroll-hours-by-source-card";
+import { payrollDailyReportJobs } from "@/lib/labor/payroll-job-summary";
 import { LaborPayrollWorkOverviewTable } from "@/components/labor/labor-payroll-work-overview-table";
 import {
   dateStrInInclusiveRange,
@@ -583,7 +584,7 @@ function PayrollAdminPageInner() {
     );
   }, [firestore, companyId, selectedEmployeeId]);
 
-  const { data: dayPayoutsRaw = [] } = useCollection(dayPayoutsQuery);
+  const { data: dayPayoutsRaw = [], isLoading: dayPayoutsLoading } = useCollection(dayPayoutsQuery);
 
   const dayPayoutGlobalMap = useMemo(
     () =>
@@ -632,7 +633,7 @@ function PayrollAdminPageInner() {
     ownEmployeeId,
   ]);
 
-  const { data: dailyReportsRaw = [] } = useCollection(dailyReportsQuery);
+  const { data: dailyReportsRaw = [], isLoading: dailyReportsLoading } = useCollection(dailyReportsQuery);
 
   const payrollPaymentsQuery = useMemoFirebase(() => {
     if (!firestore || !companyId) return null;
@@ -696,9 +697,9 @@ function PayrollAdminPageInner() {
     );
   }, [firestore, companyId, selectedEmployeeId]);
 
-  const { data: attendancePayrollRaw = [] } =
+  const { data: attendancePayrollRaw = [], isLoading: attendancePayrollLoading } =
     useCollection(attendancePayrollQuery);
-  const { data: workSegmentsPayrollRaw = [] } =
+  const { data: workSegmentsPayrollRaw = [], isLoading: workSegmentsLoading } =
     useCollection(workSegmentsPayrollQuery);
 
   const payrollOverviewAllMode =
@@ -772,11 +773,11 @@ function PayrollAdminPageInner() {
 
   const allBlocksInPeriod = useMemo(() => {
     const raw = Array.isArray(blocksRaw) ? blocksRaw : [];
-    return raw.map((b: any) => ({
+    return raw.filter((block) => dateStrInInclusiveRange(String(block.date ?? ""), periodBounds.startStr, periodBounds.endStr)).map((b: any) => ({
       ...b,
       id: String(b?.id ?? ""),
     })) as WorkTimeBlockMoney[];
-  }, [blocksRaw]);
+  }, [blocksRaw, periodBounds.startStr, periodBounds.endStr]);
 
   const blocks = useMemo(() => {
     if (selectedEmployeeId === "all") return allBlocksInPeriod;
@@ -803,7 +804,9 @@ function PayrollAdminPageInner() {
   const blocksMoney = blocks as WorkTimeBlockMoney[];
 
   const dailyReportsForSelected = useMemo(() => {
-    const raw = Array.isArray(dailyReportsRaw) ? dailyReportsRaw : [];
+    const raw = (Array.isArray(dailyReportsRaw) ? dailyReportsRaw : []).filter((report) =>
+      dateStrInInclusiveRange(String(report.date ?? ""), periodBounds.startStr, periodBounds.endStr)
+    );
     if (selectedEmployeeId === "all") return raw;
     if (!selectedEmployeeId) return [];
     const emp = employees.find((e) => e.id === selectedEmployeeId);
@@ -823,7 +826,7 @@ function PayrollAdminPageInner() {
     return raw.filter((r: Record<string, unknown>) =>
       firestoreEmployeeIdMatches(r?.employeeId, lite)
     );
-  }, [dailyReportsRaw, selectedEmployeeId, employees]);
+  }, [dailyReportsRaw, selectedEmployeeId, employees, periodBounds.startStr, periodBounds.endStr]);
 
   const attendancePayrollFiltered = useMemo(() => {
     const raw = Array.isArray(attendancePayrollRaw)
@@ -876,7 +879,7 @@ function PayrollAdminPageInner() {
 
   const advances = useMemo((): AdvanceDoc[] => {
     const raw = Array.isArray(advancesRaw) ? advancesRaw : [];
-    return raw.map((a: any) => ({
+    return raw.filter((a) => a.employeeId === selectedEmployeeId).map((a: any) => ({
       id: String(a?.id ?? ""),
       amount: Number(a.amount) || 0,
       date: String(a.date ?? ""),
@@ -888,7 +891,7 @@ function PayrollAdminPageInner() {
       updatedAt: a.updatedAt,
       createdBy: a.createdBy != null ? String(a.createdBy) : undefined,
     }));
-  }, [advancesRaw]);
+  }, [advancesRaw, selectedEmployeeId]);
 
   const selectedEmp = employees.find((e) => e.id === selectedEmployeeId);
   const payrollTargetEmployee = useMemo((): EmployeeLite | null => {
@@ -1220,6 +1223,111 @@ function PayrollAdminPageInner() {
     return Math.round(s * 100) / 100;
   }, [sortedDailyReportsPreview]);
 
+  const dailyReportsSection = (
+    <Card className="border-slate-200 bg-white print:border-0 print:shadow-none">
+      <CardHeader>
+        <CardTitle className="text-lg text-black">
+          Denní výkazy (za {periodBounds.label})
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        {dailyReportsLoading ? (
+          <p role="status" className="text-sm text-slate-700">Načítám denní výkazy…</p>
+        ) : sortedDailyReportsPreview.length === 0 ? (
+          <p className="text-sm text-slate-700">
+            Za zvolené období nejsou evidované denní výkazy, nebo nejsou
+            přiřazeny k tomuto zaměstnanci.
+          </p>
+        ) : (
+          <>
+            <p className="mb-3 text-sm text-black">
+              Součet schválených hodin z denních výkazů:{" "}
+              <span className="font-semibold tabular-nums">
+                {dailyReportsHoursTotal} h
+              </span>
+              {" · "}
+              schválená částka:{" "}
+              <span className="font-semibold">
+                {formatKc(earnedFromDailyReports)}
+              </span>
+            </p>
+            <div className="overflow-x-auto rounded-md border border-slate-200">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="text-black">Datum</TableHead>
+                    <TableHead className="text-black">Hodiny</TableHead>
+                    <TableHead className="text-black">Zakázka / práce</TableHead>
+                    <TableHead className="text-black">Poznámka</TableHead>
+                    <TableHead className="text-black">Stav</TableHead>
+                    <TableHead className="text-black">Částka</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {sortedDailyReportsPreview.map((raw) => {
+                    const r = raw as Record<string, unknown>;
+                    const id = String(r?.id ?? "");
+                    const hours = Number(
+                      r?.hoursConfirmed ??
+                        r?.hoursFromAttendance ??
+                        r?.hoursSum ??
+                        0
+                    );
+                    const st = String(r?.status ?? "");
+                    const job =
+                      [...new Set(payrollDailyReportJobs(r).map((job) => job.jobName || job.jobId))].join(", ") ||
+                      "—";
+                    const note = String(r?.note ?? "").trim() || "—";
+                    const amt = Number(r?.payableAmountCzk);
+                    return (
+                      <TableRow
+                        key={
+                          id ||
+                          `${String(r?.date ?? "")}-${String(r?.status ?? "")}`
+                        }
+                      >
+                        <TableCell className="whitespace-nowrap font-medium text-black">
+                          {String(r?.date ?? "").slice(0, 10) || "—"}
+                        </TableCell>
+                        <TableCell className="tabular-nums text-black">
+                          {Number.isFinite(hours) && hours > 0
+                            ? hours
+                            : "—"}
+                        </TableCell>
+                        <TableCell className="max-w-[200px] text-sm text-black">
+                          {job}
+                        </TableCell>
+                        <TableCell className="max-w-[240px] whitespace-pre-wrap text-sm text-black">
+                          {note}
+                        </TableCell>
+                        <TableCell className="text-black">
+                          {st === "approved"
+                            ? "Schváleno"
+                            : st === "pending"
+                              ? "Čeká"
+                              : st === "rejected"
+                                ? "Zamítnuto"
+                                : st || "—"}
+                        </TableCell>
+                        <TableCell className="tabular-nums text-black">
+                          {st === "approved" &&
+                          Number.isFinite(amt) &&
+                          amt > 0
+                            ? formatKc(amt)
+                            : "—"}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+
   const reportEmployeeTitle =
     selectedEmployeeId === "all"
       ? "Všichni zaměstnanci"
@@ -1284,7 +1392,31 @@ function PayrollAdminPageInner() {
     }
   };
 
+  const payrollWorkStatement = usePayrollWorkStatement(
+    companyId,
+    payrollTargetEmployee?.id,
+    periodBounds.startStr,
+    periodBounds.endStr,
+  );
+  const payrollSummaryLoading =
+    blocksLoading || advancesLoading || dailyReportsLoading || dayPayoutsLoading ||
+    attendancePayrollLoading || workSegmentsLoading || payrollWorkStatement.loading;
+
+  const handlePrintPayrollSummary = () => {
+    const report = payrollSummaryRef.current;
+    if (!report || payrollSummaryLoading) return;
+    const printReport = report.cloneNode(true) as HTMLElement;
+    printReport.classList.add("attendance-print-root", "payroll-print-root", "hidden", "print:block");
+    document.body.append(printReport);
+    try {
+      window.print();
+    } finally {
+      printReport.remove();
+    }
+  };
+
   const handlePayrollSummaryPdf = async () => {
+    if (payrollSummaryLoading) return;
     const el = payrollSummaryRef.current;
     if (!el) {
       toast({
@@ -1296,7 +1428,7 @@ function PayrollAdminPageInner() {
     }
     setPdfSummaryExporting(true);
     try {
-      const prefix = `${reportEmployeeTitle}_souhrn_vyplaty`;
+      const prefix = `${reportEmployeeTitle}_vyplata_${periodBounds.startStr}_${periodBounds.endStr}`;
       await downloadWorklogPdfFromElement(
         el,
         buildWorklogPdfFileName(prefix)
@@ -3243,107 +3375,7 @@ function PayrollAdminPageInner() {
                 </CardContent>
               </Card>
 
-              <Card className="border-slate-200 bg-white print:border-0 print:shadow-none">
-                <CardHeader className="print:hidden">
-                  <CardTitle className="text-lg text-black">
-                    Denní výkazy (za {periodBounds.label})
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  {sortedDailyReportsPreview.length === 0 ? (
-                    <p className="text-sm text-slate-700">
-                      Za zvolené období nejsou evidované denní výkazy, nebo nejsou
-                      přiřazeny k tomuto zaměstnanci.
-                    </p>
-                  ) : (
-                    <>
-                      <p className="mb-3 text-sm text-black">
-                        Součet schválených hodin z denních výkazů:{" "}
-                        <span className="font-semibold tabular-nums">
-                          {dailyReportsHoursTotal} h
-                        </span>
-                        {" · "}
-                        schválená částka:{" "}
-                        <span className="font-semibold">
-                          {formatKc(earnedFromDailyReports)}
-                        </span>
-                      </p>
-                      <div className="overflow-x-auto rounded-md border border-slate-200">
-                        <Table>
-                          <TableHeader>
-                            <TableRow>
-                              <TableHead className="text-black">Datum</TableHead>
-                              <TableHead className="text-black">Hodiny</TableHead>
-                              <TableHead className="text-black">Zakázka / práce</TableHead>
-                              <TableHead className="text-black">Poznámka</TableHead>
-                              <TableHead className="text-black">Stav</TableHead>
-                              <TableHead className="text-black">Částka</TableHead>
-                            </TableRow>
-                          </TableHeader>
-                          <TableBody>
-                            {sortedDailyReportsPreview.map((raw) => {
-                              const r = raw as Record<string, unknown>;
-                              const id = String(r?.id ?? "");
-                              const hours = Number(
-                                r?.hoursConfirmed ??
-                                  r?.hoursFromAttendance ??
-                                  r?.hoursSum ??
-                                  0
-                              );
-                              const st = String(r?.status ?? "");
-                              const job =
-                                String(r?.primaryJobName ?? "").trim() ||
-                                String(r?.primaryJobId ?? "").trim() ||
-                                "—";
-                              const note = String(r?.note ?? "").trim() || "—";
-                              const amt = Number(r?.payableAmountCzk);
-                              return (
-                                <TableRow
-                                  key={
-                                    id ||
-                                    `${String(r?.date ?? "")}-${String(r?.status ?? "")}`
-                                  }
-                                >
-                                  <TableCell className="whitespace-nowrap font-medium text-black">
-                                    {String(r?.date ?? "").slice(0, 10) || "—"}
-                                  </TableCell>
-                                  <TableCell className="tabular-nums text-black">
-                                    {Number.isFinite(hours) && hours > 0
-                                      ? hours
-                                      : "—"}
-                                  </TableCell>
-                                  <TableCell className="max-w-[200px] text-sm text-black">
-                                    {job}
-                                  </TableCell>
-                                  <TableCell className="max-w-[240px] whitespace-pre-wrap text-sm text-black">
-                                    {note}
-                                  </TableCell>
-                                  <TableCell className="text-black">
-                                    {st === "approved"
-                                      ? "Schváleno"
-                                      : st === "pending"
-                                        ? "Čeká"
-                                        : st === "rejected"
-                                          ? "Zamítnuto"
-                                          : st || "—"}
-                                  </TableCell>
-                                  <TableCell className="tabular-nums text-black">
-                                    {st === "approved" &&
-                                    Number.isFinite(amt) &&
-                                    amt > 0
-                                      ? formatKc(amt)
-                                      : "—"}
-                                  </TableCell>
-                                </TableRow>
-                              );
-                            })}
-                          </TableBody>
-                        </Table>
-                      </div>
-                    </>
-                  )}
-                </CardContent>
-              </Card>
+              {dailyReportsSection}
             </div>
           </TabsContent>
 
@@ -3712,20 +3744,26 @@ function PayrollAdminPageInner() {
                 stejném období.
               </p>
             </div>
-            <Button
-              type="button"
-              variant="outline"
-              className="border-slate-300 text-black"
-              disabled={pdfSummaryExporting}
-              onClick={() => void handlePayrollSummaryPdf()}
-            >
-              {pdfSummaryExporting ? (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              ) : (
-                <FileDown className="mr-2 h-4 w-4" />
-              )}
-              Export souhrnu do PDF
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" variant="outline" onClick={handlePrintPayrollSummary} disabled={payrollSummaryLoading}>
+                <Printer className="mr-2 h-4 w-4" />
+                Tisk výplaty
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                className="border-slate-300 text-black"
+                disabled={pdfSummaryExporting || payrollSummaryLoading}
+                onClick={() => void handlePayrollSummaryPdf()}
+              >
+                {pdfSummaryExporting ? (
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                ) : (
+                  <FileDown className="mr-2 h-4 w-4" />
+                )}
+                Stáhnout výplatu s výkazy (PDF)
+              </Button>
+            </div>
           </CardHeader>
           <CardContent className="min-w-0 max-w-full">
             <div
@@ -3874,14 +3912,13 @@ function PayrollAdminPageInner() {
                 </p>
               </div>
 
-              {companyId && payrollTargetEmployee ? (
-                <PayrollHoursBySourceCard
-                  companyId={companyId}
-                  employeeId={payrollTargetEmployee.id}
-                  fromIso={periodBounds.startStr}
-                  toIso={periodBounds.endStr}
-                />
-              ) : null}
+              <PayrollHoursBySourceCard
+                statement={payrollWorkStatement}
+                workBlocks={sortedBlocks}
+                dailyReports={sortedDailyReportsPreview}
+              />
+
+              {dailyReportsSection}
 
               <div className="min-w-0 max-w-full rounded-lg border border-slate-200 p-3 sm:p-4">
                 <h3 className="mb-2 font-semibold">Rozpis po dnech</h3>
