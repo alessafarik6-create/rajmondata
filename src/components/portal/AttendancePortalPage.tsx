@@ -49,8 +49,12 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import Link from "next/link";
+import { usePortalPermissionsOptional } from "@/contexts/portal-permissions-context";
+import { usePortalEmployeeOptions } from "@/hooks/use-portal-employee-options";
+import { useManagerAttendanceReportSummary } from "@/hooks/use-manager-attendance-report-summary";
+import { canManageOrganizationPayroll, canViewOthersPayrollData } from "@/lib/labor/labor-payroll-access";
 import { formatKc } from "@/lib/employee-money";
-import { filterEmployeesForAssignment } from "@/lib/employee-active";
+import { filterEmployeesForAssignment, formatPortalEmployeeListName } from "@/lib/employee-active";
 import { AdminDailyWorkReportDetailSheet } from "@/components/portal/AdminDailyWorkReportDetailSheet";
 import { EmployeeAttendanceOverview } from "@/app/portal/employee/employee-attendance-overview";
 import {
@@ -175,7 +179,18 @@ export function AttendancePortalPage() {
     [companyId]
   );
 
-  const role = (profile as { role?: string } | null)?.role ?? "employee";
+  const portalPermissions = usePortalPermissionsOptional();
+  const role = portalPermissions?.role ?? (profile as { role?: string } | null)?.role ?? "employee";
+  const payrollContext = portalPermissions && {
+    role,
+    employeeId: profile?.employeeId ?? null,
+    permissions: portalPermissions.permissions,
+  };
+  const canViewPayroll = Boolean(payrollContext && canViewOthersPayrollData(payrollContext));
+  const canReviewPayroll = Boolean(payrollContext && canManageOrganizationPayroll(payrollContext));
+  const isManager = role === "manager";
+  const canViewManagerReports = isManager && Boolean(portalPermissions?.canRead("labor"));
+  const canViewTeamReports = canViewPayroll || canViewManagerReports;
   const globalRoles = (profile as { globalRoles?: string[] } | null)?.globalRoles;
   const isAttendancePrivileged =
     (Array.isArray(globalRoles) && globalRoles.includes("super_admin")) ||
@@ -263,30 +278,22 @@ export function AttendancePortalPage() {
   } = useCollection(attendanceQuery);
 
   const dailyReportsQuery = useMemoFirebase(() => {
-    if (!areServicesAvailable || !firestore || !companyId || !isAttendancePrivileged)
+    if (!areServicesAvailable || !firestore || !companyId || !canViewPayroll)
       return null;
     return query(
       collection(firestore, "companies", companyId, "daily_work_reports"),
       orderBy("updatedAt", "desc"),
       limit(800)
     );
-  }, [areServicesAvailable, firestore, companyId, isAttendancePrivileged]);
+  }, [areServicesAvailable, firestore, companyId, canViewPayroll]);
 
-  const {
-    data: dailyReports = [],
-    isLoading: dailyReportsLoading,
-  } = useCollection(dailyReportsQuery);
+  const payrollReports = useCollection(dailyReportsQuery);
+  const managerReports = useManagerAttendanceReportSummary(user, companyId, canViewManagerReports);
+  const { data: dailyReports, error: dailyReportsError, isLoading: dailyReportsLoading } =
+    isManager ? managerReports : payrollReports;
 
-  const employeesQuery = useMemoFirebase(() => {
-    if (!areServicesAvailable || !firestore || !companyId || !isAttendancePrivileged) return null;
-    return query(
-      collection(firestore, "companies", companyId, "employees"),
-      orderBy("lastName", "asc"),
-      limit(500)
-    );
-  }, [areServicesAvailable, firestore, companyId, isAttendancePrivileged]);
-
-  const { data: employees = [] } = useCollection<Record<string, unknown>>(employeesQuery);
+  const { data: employees, error: employeesError } =
+    usePortalEmployeeOptions(companyId, "labor", canViewTeamReports);
 
   const employeeOptions = useMemo(() => {
     const rows = filterEmployeesForAssignment(Array.isArray(employees) ? employees : [], {
@@ -295,16 +302,10 @@ export function AttendancePortalPage() {
           ? [selectedEmployeeId]
           : [],
     });
-    const items = rows
-      .map((e) => {
-        const id = String((e as any).id ?? "");
-        const fn = String((e as any).firstName ?? "").trim();
-        const ln = String((e as any).lastName ?? "").trim();
-        const name = [fn, ln].filter(Boolean).join(" ").trim() || String((e as any).name ?? "").trim();
-        return { id, label: name || id };
-      })
-      .filter((x) => x.id && x.label);
-    // Fallback sort by label (in case lastName missing)
+    const items = rows.map((employee) => ({
+      id: employee.id,
+      label: formatPortalEmployeeListName(employee, employee.id),
+    }));
     items.sort((a, b) => a.label.localeCompare(b.label, "cs"));
     return items;
   }, [employees, selectedEmployeeId]);
@@ -322,13 +323,13 @@ export function AttendancePortalPage() {
     if (
       tabParam === "overview" ||
       tabParam === "history" ||
-      tabParam === "approvals" ||
+      (tabParam === "approvals" && canViewTeamReports) ||
       tabParam === "team"
     ) {
       return tabParam;
     }
     return "overview";
-  }, [isAttendancePrivileged, tabParam]);
+  }, [isAttendancePrivileged, canViewTeamReports, tabParam]);
 
   useEffect(() => {
     if (process.env.NODE_ENV !== "development") return;
@@ -342,7 +343,7 @@ export function AttendancePortalPage() {
     date: string,
     action: "approve" | "reject" | "return"
   ) => {
-    if (!user || !companyId) return;
+    if (!user || !companyId || !canReviewPayroll) return;
     const key = `${employeeId}_${date}_${action}`;
     setReviewBusy(key);
     try {
@@ -522,10 +523,12 @@ export function AttendancePortalPage() {
               <History className="h-4 w-4 shrink-0" />
               Historie docházky
             </TabsTrigger>
-            <TabsTrigger value="approvals" className="min-h-[44px] flex-1 gap-2 sm:flex-initial sm:min-h-0">
-              <FileText className="h-4 w-4 shrink-0" />
-              Schvalování výkazů
-            </TabsTrigger>
+            {canViewTeamReports ? (
+              <TabsTrigger value="approvals" className="min-h-[44px] flex-1 gap-2 sm:flex-initial sm:min-h-0">
+                <FileText className="h-4 w-4" />
+                {canReviewPayroll ? "Schvalování výkazů" : "Denní výkazy"}
+              </TabsTrigger>
+            ) : null}
             <TabsTrigger value="team" className="min-h-[44px] flex-1 gap-2 sm:flex-initial sm:min-h-0">
               <UserCheck className="h-4 w-4 shrink-0" />
               Přehled týmu
@@ -568,13 +571,17 @@ export function AttendancePortalPage() {
                   <CardDescription>Poslední aktivita v docházce (zobrazeno v Historii)</CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-2 text-sm">
-                  <p>
-                    <span className="font-medium text-foreground">Čekající denní výkazy:</span>{" "}
-                    {dailyReportsLoading ? "…" : pendingReports.length}
-                  </p>
-                  <p className="text-muted-foreground">
-                    Zaměstnanci doplňují denní výkaz v zaměstnaneckém portálu (položka „Denní výkaz“). Schvalujte v záložce Schvalování výkazů.
-                  </p>
+                  {canViewTeamReports ? (
+                    <p>
+                      <span className="font-medium text-foreground">Čekající denní výkazy:</span>{" "}
+                      {dailyReportsError ? "Načtení se nezdařilo" : dailyReportsLoading ? "…" : pendingReports.length}
+                    </p>
+                  ) : null}
+                  {canReviewPayroll ? (
+                    <p className="text-muted-foreground">
+                      Denní výkazy lze schválit v záložce Schvalování výkazů.
+                    </p>
+                  ) : null}
                 </CardContent>
               </Card>
             </div>
@@ -659,9 +666,9 @@ export function AttendancePortalPage() {
                 <CardHeader>
                   <CardTitle>Denní výkazy práce</CardTitle>
                   <CardDescription>
-                    Schvalování textových výkazů za den (navázané na docházku). U každého záznamu použijte{" "}
-                    <span className="font-medium text-foreground">Detail</span> pro úplný přehled řádků, úpravy a
-                    smazání. Blokové výkazy zůstávají ve mzdové části portálu.
+                    {canReviewPayroll
+                      ? "Přehled a schvalování denních výkazů navázaných na docházku."
+                      : "Přehled denních výkazů navázaných na docházku."}
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
@@ -687,11 +694,16 @@ export function AttendancePortalPage() {
                     </div>
 
                     <div className="text-sm text-muted-foreground">
-                      {dailyReportsLoading ? "Načítám…" : `Zobrazeno: ${filteredDailyReports.length} záznamů`}
+                      {dailyReportsError ? "Načtení se nezdařilo" : dailyReportsLoading ? "Načítám…" : `Zobrazeno: ${filteredDailyReports.length} záznamů`}
                     </div>
                   </div>
 
-                  {dailyReportsLoading ? (
+                  {employeesError ? (
+                    <p role="alert" className="mb-4 text-sm text-destructive">Seznam zaměstnanců se nepodařilo načíst.</p>
+                  ) : null}
+                  {dailyReportsError ? (
+                    <p role="alert" className="py-12 text-center text-destructive">Denní výkazy se nepodařilo načíst.</p>
+                  ) : dailyReportsLoading ? (
                     <div className="flex justify-center p-12">
                       <Loader2 className="h-8 w-8 animate-spin text-primary" />
                     </div>
@@ -704,9 +716,13 @@ export function AttendancePortalPage() {
                           <TableHead>Stav</TableHead>
                           <TableHead className="text-right whitespace-nowrap tabular-nums">Hodiny</TableHead>
                           <TableHead>Popis</TableHead>
-                          <TableHead className="text-right whitespace-nowrap">Segmenty (odhad)</TableHead>
-                          <TableHead className="text-right whitespace-nowrap">K výplatě</TableHead>
-                          <TableHead className="text-right">Akce</TableHead>
+                          {canViewPayroll ? (
+                            <>
+                              <TableHead className="text-right whitespace-nowrap">Segmenty (odhad)</TableHead>
+                              <TableHead className="text-right whitespace-nowrap">K výplatě</TableHead>
+                              <TableHead className="text-right">Akce</TableHead>
+                            </>
+                          ) : null}
                         </TableRow>
                       </TableHeader>
                       <TableBody>
@@ -734,70 +750,74 @@ export function AttendancePortalPage() {
                               <TableCell className="max-w-[min(40vw,320px)] truncate text-sm text-muted-foreground">
                                 {String(row.description || "—")}
                               </TableCell>
-                              <TableCell className="text-right text-sm tabular-nums text-muted-foreground">
-                                {typeof row.estimatedLaborFromSegmentsCzk === "number" &&
-                                row.estimatedLaborFromSegmentsCzk > 0
-                                  ? formatKc(row.estimatedLaborFromSegmentsCzk)
-                                  : "—"}
-                              </TableCell>
-                              <TableCell className="text-right text-sm font-medium tabular-nums">
-                                {typeof row.payableAmountCzk === "number" && row.payableAmountCzk > 0
-                                  ? formatKc(row.payableAmountCzk)
-                                  : "—"}
-                              </TableCell>
-                              <TableCell className="text-right">
-                                <div className="flex flex-wrap justify-end gap-2">
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    onClick={() => setAdminDwrDetail({ employeeId, date })}
-                                  >
-                                    <PanelRightOpen className="mr-1 h-4 w-4" />
-                                    Detail
-                                  </Button>
-                                  {st === "pending" ? (
-                                    <>
+                              {canViewPayroll ? (
+                                <>
+                                  <TableCell className="text-right text-sm tabular-nums text-muted-foreground">
+                                    {typeof row.estimatedLaborFromSegmentsCzk === "number" &&
+                                    row.estimatedLaborFromSegmentsCzk > 0
+                                      ? formatKc(row.estimatedLaborFromSegmentsCzk)
+                                      : "—"}
+                                  </TableCell>
+                                  <TableCell className="text-right text-sm font-medium tabular-nums">
+                                    {typeof row.payableAmountCzk === "number" && row.payableAmountCzk > 0
+                                      ? formatKc(row.payableAmountCzk)
+                                      : "—"}
+                                  </TableCell>
+                                  <TableCell className="text-right">
+                                    <div className="flex flex-wrap justify-end gap-2">
                                       <Button
-                                        size="sm"
-                                        className="bg-emerald-600 hover:bg-emerald-500"
-                                        disabled={!!reviewBusy}
-                                        onClick={() => void reviewDailyReport(employeeId, date, "approve")}
-                                      >
-                                        {busyApprove ? (
-                                          <Loader2 className="h-4 w-4 animate-spin" />
-                                        ) : (
-                                          "Schválit"
-                                        )}
-                                      </Button>
-                                      <Button
+                                        type="button"
                                         size="sm"
                                         variant="outline"
-                                        disabled={!!reviewBusy}
-                                        onClick={() => void reviewDailyReport(employeeId, date, "return")}
+                                        onClick={() => setAdminDwrDetail({ employeeId, date })}
                                       >
-                                        {busyReturn ? (
-                                          <Loader2 className="h-4 w-4 animate-spin" />
-                                        ) : (
-                                          "Vrátit k úpravě"
-                                        )}
+                                        <PanelRightOpen className="mr-1 h-4 w-4" />
+                                        Detail
                                       </Button>
-                                      <Button
-                                        size="sm"
-                                        variant="destructive"
-                                        disabled={!!reviewBusy}
-                                        onClick={() => void reviewDailyReport(employeeId, date, "reject")}
-                                      >
-                                        {busyReject ? (
-                                          <Loader2 className="h-4 w-4 animate-spin" />
-                                        ) : (
-                                          "Zamítnout"
-                                        )}
-                                      </Button>
-                                    </>
-                                  ) : null}
-                                </div>
-                              </TableCell>
+                                      {st === "pending" && canReviewPayroll ? (
+                                        <>
+                                          <Button
+                                            size="sm"
+                                            className="bg-emerald-600 hover:bg-emerald-500"
+                                            disabled={!!reviewBusy}
+                                            onClick={() => void reviewDailyReport(employeeId, date, "approve")}
+                                          >
+                                            {busyApprove ? (
+                                              <Loader2 className="h-4 w-4 animate-spin" />
+                                            ) : (
+                                              "Schválit"
+                                            )}
+                                          </Button>
+                                          <Button
+                                            size="sm"
+                                            variant="outline"
+                                            disabled={!!reviewBusy}
+                                            onClick={() => void reviewDailyReport(employeeId, date, "return")}
+                                          >
+                                            {busyReturn ? (
+                                              <Loader2 className="h-4 w-4 animate-spin" />
+                                            ) : (
+                                              "Vrátit k úpravě"
+                                            )}
+                                          </Button>
+                                          <Button
+                                            size="sm"
+                                            variant="destructive"
+                                            disabled={!!reviewBusy}
+                                            onClick={() => void reviewDailyReport(employeeId, date, "reject")}
+                                          >
+                                            {busyReject ? (
+                                              <Loader2 className="h-4 w-4 animate-spin" />
+                                            ) : (
+                                              "Zamítnout"
+                                            )}
+                                          </Button>
+                                        </>
+                                      ) : null}
+                                    </div>
+                                  </TableCell>
+                                </>
+                              ) : null}
                             </TableRow>
                           );
                         })}
@@ -903,7 +923,7 @@ export function AttendancePortalPage() {
         </Card>
       )}
 
-      {companyId && user && isAttendancePrivileged ? (
+      {companyId && user && canViewPayroll ? (
         <AdminDailyWorkReportDetailSheet
           open={!!adminDwrDetail}
           onOpenChange={(v) => {
