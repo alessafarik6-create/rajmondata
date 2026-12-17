@@ -153,6 +153,47 @@ try {
   assert.equal((await db.doc("companies/a/invoices/issued-fixture").get()).exists, true);
   assert.equal((await db.doc("companies/a/jobs/fixture/billingDocuments/issued-fixture").get()).exists, true);
   assert.equal((await db.doc("companies/a/invoices/denied-fixture").get()).exists, false);
+  const docSyncPayload = {
+    companyId: "a", jobId: "fixture", createdBy: "admin-a",
+    amount: 125, amountNet: 125, amountGross: 125, vatRate: 0,
+    vatAmount: 0, date: "2026-12-17", source: "company_document",
+  };
+  const receivedDoc = doc(administrator, "companies/a/documents/received-fixture");
+  await setDoc(receivedDoc, { amountNet: 125, assignmentType: "job_cost", jobId: "fixture" });
+  const expensePath = "companies/a/jobs/fixture/expenses/document-fixture";
+  const expenseSave = writeBatch(administrator);
+  expenseSave.set(doc(administrator, expensePath), {
+    ...docSyncPayload, dokladId: receivedDoc.id, fileName: "fixture.pdf",
+    fileUrl: "https://example.test/fixture.pdf", fileType: "pdf",
+  });
+  expenseSave.update(receivedDoc, {
+    linkedExpenseId: "document-fixture", allocationJobIds: ["fixture"], updatedAt: serverTimestamp(),
+  });
+  await expenseSave.commit();
+  assert.equal((await getDoc(receivedDoc)).data().linkedExpenseId, "document-fixture");
+  assert.equal((await getDoc(doc(administrator, expensePath))).data().dokladId, receivedDoc.id);
+
+  const issuedDoc = doc(administrator, "companies/a/documents/issued-document-fixture");
+  await setDoc(issuedDoc, { amountNet: 125, assignmentType: "job_cost", jobId: "fixture" });
+  await runTransaction(administrator, async (tx) => {
+    const job = doc(administrator, "companies/a/jobs/fixture");
+    const income = doc(administrator, "companies/a/jobs/fixture/incomes", issuedDoc.id);
+    await tx.get(income);
+    await tx.get(job);
+    tx.set(income, { ...docSyncPayload, type: "income", companyDocumentId: issuedDoc.id });
+    tx.update(job, { paidAmountNet: 125, paidAmountGross: 125 });
+    tx.update(issuedDoc, { linkedIncomeId: issuedDoc.id, updatedAt: serverTimestamp() });
+  });
+  assert.equal((await getDoc(issuedDoc)).data().linkedIncomeId, issuedDoc.id);
+
+  for (const [firestore, path, uid, companyId] of [
+    [worker, "companies/a/jobs/fixture/expenses/worker", "worker-a", "a"],
+    [publicClient, "companies/a/jobs/fixture/expenses/public", "public", "a"],
+    [administrator, "companies/b/jobs/fixture/expenses/foreign", "admin-a", "b"],
+  ]) {
+    await denied(setDoc(doc(firestore, path), { ...docSyncPayload, companyId, createdBy: uid }));
+  }
+
   const payrollCollections = [
     "daily_work_reports", "employee_day_payouts", "advances", "payroll_period_payments",
     "employee_debts", "employee_debt_payments", "employee_debt_history",

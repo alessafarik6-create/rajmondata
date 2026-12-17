@@ -1846,11 +1846,11 @@ service cloud.firestore {
          * Příjmy (úhrady) zaúčtované ze složky dokladů — id dokumentu = id souboru ve složce.
          * companies/{companyId}/jobs/{jobId}/incomes/{incomeId}
          */
+        // Same-company privileged users already satisfy jobDetailReadAccess; avoid repeating it in multi-write saves.
         match /incomes/{incomeId} {
           allow read: if terminalCompanyMatches(companyId) ||
             jobFinancialReadAccess(companyId, jobId);
           allow create: if signedIn() && sameCompany(companyId) && isPrivileged() &&
-            jobDetailReadAccess(companyId, jobId) &&
             request.resource.data.companyId == companyId &&
             request.resource.data.jobId == jobId &&
             request.resource.data.createdBy == request.auth.uid &&
@@ -1864,7 +1864,6 @@ service cloud.firestore {
             request.resource.data.amountGross >= request.resource.data.amountNet;
           allow update: if false;
           allow delete: if signedIn() && sameCompany(companyId) && isPrivileged() &&
-            jobDetailReadAccess(companyId, jobId) &&
             resource.data.companyId == companyId &&
             resource.data.jobId == jobId;
         }
@@ -1874,7 +1873,6 @@ service cloud.firestore {
           allow read: if terminalCompanyMatches(companyId) ||
             jobFinancialReadAccess(companyId, jobId);
           allow create: if signedIn() && sameCompany(companyId) && isPrivileged() &&
-            jobDetailReadAccess(companyId, jobId) &&
             request.resource.data.companyId == companyId &&
             request.resource.data.jobId == jobId &&
             request.resource.data.createdBy == request.auth.uid &&
@@ -1925,7 +1923,6 @@ service cloud.firestore {
                 request.resource.data.source.size() >= 1 &&
                 request.resource.data.source.size() <= 64));
           allow update: if signedIn() && sameCompany(companyId) && isPrivileged() &&
-            jobDetailReadAccess(companyId, jobId) &&
             resource.data.companyId == companyId &&
             resource.data.jobId == jobId &&
             resource.data.createdBy == request.resource.data.createdBy &&
@@ -1979,7 +1976,6 @@ service cloud.firestore {
                 request.resource.data.source.size() >= 1 &&
                 request.resource.data.source.size() <= 64));
           allow delete: if signedIn() && sameCompany(companyId) && isPrivileged() &&
-            jobDetailReadAccess(companyId, jobId) &&
             resource.data.companyId == companyId &&
             resource.data.jobId == jobId;
         }
