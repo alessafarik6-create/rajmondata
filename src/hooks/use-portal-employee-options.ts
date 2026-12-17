@@ -5,7 +5,7 @@ import { collection } from "firebase/firestore";
 import { useCollection, useFirestore, useMemoFirebase, useUser } from "@/firebase";
 import { usePortalPermissionsOptional } from "@/contexts/portal-permissions-context";
 
-type EmployeeOptionsModule = "overview" | "jobs" | "schedule" | "chat" | "labor" | "employees" | "leads";
+type EmployeeOptionsModule = "overview" | "jobs" | "schedule" | "chat" | "labor" | "employees" | "leads" | "payroll";
 type EmployeeOption = Record<string, unknown> & { id: string };
 type OptionsResult = {
   key: string;
@@ -22,7 +22,7 @@ export function usePortalEmployeeOptions(
   const firestore = useFirestore();
   const permissions = usePortalPermissionsOptional();
   const isManager = permissions?.role === "manager";
-  const canRead = permissions?.canRead(moduleId) ?? false;
+  const canRead = permissions?.canRead(moduleId === "payroll" ? "labor" : moduleId) ?? false;
 
   const query = useMemoFirebase(() => {
     if (!enabled || isManager || !firestore || !companyId) return null;

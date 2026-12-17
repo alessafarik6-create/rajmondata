@@ -7,7 +7,7 @@ import { canViewEmployeeInDirectory, parseEmployeeIsVisibleInDirectory } from "@
 import { isEmployeeMembershipRemoved } from "@/lib/employee-membership";
 import { formatPortalEmployeeListName, isEmployeeActive } from "@/lib/employee-active";
 
-const modules = ["overview", "jobs", "schedule", "chat", "labor", "employees", "leads"] as const;
+const modules = ["overview", "jobs", "schedule", "chat", "labor", "employees", "leads", "payroll"] as const;
 
 export async function GET(request: Request) {
   try {
@@ -27,13 +27,14 @@ export async function GET(request: Request) {
     const { permissions, portalRole, employeeId } = await computeEffectivePortalAccessForCaller(db, caller);
     const canRead = moduleId === "schedule"
       ? resolveCalendarPermissions({ role: portalRole, globalRoles: caller.globalRoles }).anyView
-      : canAccessPortalModule(permissions, moduleId, "read");
+      : canAccessPortalModule(permissions, moduleId === "payroll" ? "labor" : moduleId, "read");
     if (portalRole !== "manager" || !canRead) {
       return NextResponse.json({ error: "Nemáte oprávnění." }, { status: 403 });
     }
 
     const snapshot = await db.collection("companies").doc(caller.companyId).collection("employees")
       .select(
+        ...(moduleId === "payroll" ? ["email", "hourlyRate"] : []),
         "authUserId", "userId", "firstName", "lastName", "displayName", "name", "fullName",
         "jobTitle", "position",
         "role", "photoURL", "profileImage", "isActive", "isVisible", "visibleToUserIds",
@@ -45,10 +46,21 @@ export async function GET(request: Request) {
       const row = doc.data();
       if (
         isEmployeeMembershipRemoved(row) ||
-        !canViewEmployeeInDirectory({ ...row, id: doc.id }, caller, employeeId ?? caller.employeeId)
+        (moduleId !== "payroll" &&
+          !canViewEmployeeInDirectory({ ...row, id: doc.id }, caller, employeeId ?? caller.employeeId))
       ) return [];
 
       const { authUserId, firstName, lastName, displayName, name, jobTitle, position, role, photoURL, profileImage } = row;
+      if (moduleId === "payroll") {
+        return [{
+          id: doc.id,
+          authUserId, firstName, lastName, displayName, name, jobTitle, position,
+          email: typeof row.email === "string" ? row.email : "",
+          hourlyRate: Number(row.hourlyRate) || 0,
+          isActive: isEmployeeActive(row),
+        }];
+      }
+
       if (moduleId === "employees") {
         return [{
           id: doc.id,

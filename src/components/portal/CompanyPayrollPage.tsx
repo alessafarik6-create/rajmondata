@@ -1,5 +1,7 @@
 "use client";
 
+import { usePortalEmployeeOptions } from "@/hooks/use-portal-employee-options";
+
 import React, {
   useEffect,
   useMemo,
@@ -380,9 +382,10 @@ function PayrollAdminPageInner() {
   const { data: profile, isLoading: profileLoading } = useDoc<any>(userRef);
 
   const companyId = profile?.companyId as string | undefined;
-  const role = profile?.role || "employee";
-  const ownEmployeeId = String(profile?.employeeId ?? "").trim();
   const portalPermsCtx = usePortalPermissionsOptional();
+  const role = portalPermsCtx?.role ?? profile?.role ?? "employee";
+  const ownEmployeeId = String(profile?.employeeId ?? "").trim();
+  const isManager = role === "manager";
   const payrollAccessCtx = useMemo(
     () => ({
       role,
@@ -415,18 +418,13 @@ function PayrollAdminPageInner() {
     return true;
   }, [canManagePayroll, toast]);
 
-  const employeesQuery = useMemoFirebase(() => {
-    if (!firestore || !companyId || selfPayrollOnly) return null;
-    return collection(firestore, "companies", companyId, "employees");
-  }, [firestore, companyId, selfPayrollOnly]);
-
   const ownEmployeeRef = useMemoFirebase(() => {
     if (!firestore || !companyId || !selfPayrollOnly || !ownEmployeeId) return null;
     return doc(firestore, "companies", companyId, "employees", ownEmployeeId);
   }, [firestore, companyId, selfPayrollOnly, ownEmployeeId]);
 
-  const { data: employeesRaw, isLoading: employeesLoading } =
-    useCollection(employeesQuery);
+  const { data: employeesRaw, isLoading: employeesLoading, error: employeesError } =
+    usePortalEmployeeOptions(companyId, "payroll", canViewOthersPayroll && canReadLabor);
   const { data: ownEmployeeDoc, isLoading: ownEmployeeLoading } =
     useDoc<any>(ownEmployeeRef);
 
@@ -459,7 +457,7 @@ function PayrollAdminPageInner() {
 
   const employeesForSelect = useMemo(() => {
     const q = employeeSearchQuery.trim().toLowerCase();
-    let list = filterEmployeesForAssignment(employees, {
+    let list = isManager ? employees : filterEmployeesForAssignment(employees, {
       alsoIncludeIds:
         selectedEmployeeId && selectedEmployeeId !== "all" ? [selectedEmployeeId] : [],
     });
@@ -473,7 +471,7 @@ function PayrollAdminPageInner() {
       });
     }
     return list;
-  }, [employees, employeeSearchQuery, selectedEmployeeId]);
+  }, [employees, employeeSearchQuery, selectedEmployeeId, isManager]);
 
   const periodBounds = useMemo(
     () =>
@@ -499,8 +497,8 @@ function PayrollAdminPageInner() {
       if (ownEmployeeId) setSelectedEmployeeId(ownEmployeeId);
       return;
     }
+    if (employees.length === 0) return;
     const active = filterActiveEmployees(employees);
-    if (active.length === 0) return;
     if (employeeFromUrl === "all") {
       setSelectedEmployeeId("all");
       return;
@@ -513,7 +511,7 @@ function PayrollAdminPageInner() {
       return;
     }
     if (!selectedEmployeeId) {
-      setSelectedEmployeeId(active[0].id);
+      setSelectedEmployeeId(isManager ? "all" : (active[0] ?? employees[0]).id);
     }
   }, [
     employees,
@@ -521,6 +519,7 @@ function PayrollAdminPageInner() {
     employeeFromUrl,
     selfPayrollOnly,
     ownEmployeeId,
+    isManager,
   ]);
 
   const blocksQuery = useMemoFirebase(() => {
@@ -533,7 +532,7 @@ function PayrollAdminPageInner() {
         where("employeeId", "==", ownEmployeeId),
         where("date", ">=", startStr),
         where("date", "<=", endStr),
-        orderBy("date", "desc"),
+        orderBy("date", "asc"),
         limit(6000)
       );
     }
@@ -613,7 +612,7 @@ function PayrollAdminPageInner() {
         where("employeeId", "==", ownEmployeeId),
         where("date", ">=", startStr),
         where("date", "<=", endStr),
-        orderBy("date", "desc"),
+        orderBy("date", "asc"),
         limit(6000)
       );
     }
@@ -2519,7 +2518,9 @@ function PayrollAdminPageInner() {
             <p className="text-base text-slate-800">
               {selfPayrollOnly
                 ? "Přehled vašich schválených částek, výkazů, záloh a dluhů (pouze ke čtení)."
-                : "Schvalování výkazu práce a správa záloh zaměstnance."}
+                : canManagePayroll
+                  ? "Schvalování výkazu práce a správa záloh zaměstnance."
+                  : "Přehled výplat, výkazů, záloh a dluhů zaměstnanců."}
             </p>
           </div>
         </div>
@@ -2532,7 +2533,7 @@ function PayrollAdminPageInner() {
               <CardTitle className="text-lg text-black">
                 {selfPayrollOnly ? "Období" : "Zaměstnanec a období"}
               </CardTitle>
-              {!selfPayrollOnly ? (
+              {canManagePayroll ? (
                 <p className="mt-1 text-xs text-slate-600">
                   Hromadné schválení a výplata za aktuální filtr (zaměstnanec + období).
                 </p>
@@ -2591,6 +2592,9 @@ function PayrollAdminPageInner() {
           </div>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
+          {employeesError ? (
+            <p role="alert" className="text-sm text-destructive">Seznam zaměstnanců se nepodařilo načíst.</p>
+          ) : null}
           {canViewOthersPayroll ? (
             <div className="grid gap-4 lg:grid-cols-2">
               <div className="space-y-2">

@@ -186,7 +186,7 @@ export function AttendancePortalPage() {
     employeeId: profile?.employeeId ?? null,
     permissions: portalPermissions.permissions,
   };
-  const canViewPayroll = Boolean(payrollContext && canViewOthersPayrollData(payrollContext));
+  const canViewPayroll = role !== "manager" && Boolean(payrollContext && canViewOthersPayrollData(payrollContext));
   const canReviewPayroll = Boolean(payrollContext && canManageOrganizationPayroll(payrollContext));
   const isManager = role === "manager";
   const canViewManagerReports = isManager && Boolean(portalPermissions?.canRead("labor"));

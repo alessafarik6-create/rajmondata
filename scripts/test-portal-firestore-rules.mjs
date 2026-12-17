@@ -153,6 +153,29 @@ try {
   assert.equal((await db.doc("companies/a/invoices/issued-fixture").get()).exists, true);
   assert.equal((await db.doc("companies/a/jobs/fixture/billingDocuments/issued-fixture").get()).exists, true);
   assert.equal((await db.doc("companies/a/invoices/denied-fixture").get()).exists, false);
+  const payrollCollections = [
+    "daily_work_reports", "employee_day_payouts", "advances", "payroll_period_payments",
+    "employee_debts", "employee_debt_payments", "employee_debt_history",
+  ];
+  for (const [uid, level] of [["payroll-view", "read"], ["payroll-write", "write"], ["payroll-none", "none"]]) {
+    await db.doc(`users/${uid}`).set({ role: "manager", companyId: "a", employeeId: uid });
+    await db.doc(`companies/a/employees/${uid}`).set({
+      role: "manager", isActive: true, portalModulePermissionsMaterialized: true, portalModulePermissions: { labor: level },
+    });
+  }
+  const viewer = client("payroll-view");
+  const writer = client("payroll-write");
+  const noPayroll = client("payroll-none");
+  for (const name of payrollCollections) {
+    await db.doc(`companies/a/${name}/payroll-fixture`).set({ companyId: "a", employeeId: "worker-a" });
+    assert.equal((await getDocs(collection(viewer, "companies", "a", name))).size, 1);
+    assert.equal((await getDocs(collection(writer, "companies", "a", name))).size, 1);
+    await denied(getDocs(collection(noPayroll, "companies", "a", name)));
+    await denied(getDocs(collection(viewer, "companies", "b", name)));
+    await denied(getDocs(collection(worker, "companies", "a", name)));
+    await denied(getDocs(collection(publicClient, "companies", "a", name)));
+  }
+  await denied(updateDoc(doc(writer, "companies/a/employee_day_payouts/payroll-fixture"), { paid: true }));
   console.log("Firestore tenant, registration, profile and private-data checks passed.");
 } finally {
   await Promise.all(clients.map(terminate));

@@ -109,11 +109,23 @@ service cloud.firestore {
       return userRole() == 'accountant' && employeePortalModuleWriteFromMatrix(companyId, 'labor');
     }
 
-    /** Čtení mzdového záznamu — admin/účetní (modul labor) nebo vlastní zaměstnanec. Manažer nevidí cizí. */
-    function payrollRecordReadOk(companyId, empId) {
-      return userRole() in ['owner', 'admin'] ||
-        (userRole() == 'accountant' && portalModuleReadOk(companyId, 'labor')) ||
-        empId == ownEmployeeId();
+    function managerPayrollReadOk(companyId) {
+      let id = ownEmployeeId();
+      let ref = employeeDocRef(companyId, id == null ? request.auth.uid : id);
+      let employee = exists(ref) ? get(ref).data : {};
+      let matrix = employee.get('portalModulePermissions', {});
+      let fallback = employee.get('portalModulePermissionsMaterialized', false) == true &&
+        matrix is map && matrix.size() > 0 ? 'none' : 'write';
+      return matrix is map && matrix.get('labor', fallback) in ['read', 'write'];
+    }
+
+    function payrollRecordReadOk(companyId) {
+      let role = userRole();
+      return role in ['owner', 'admin'] ||
+        (role == 'accountant' && portalModuleReadOk(companyId, 'labor')) ||
+        ((role == 'manager' || (role == 'employee' && employeeOrgRoleRaw(companyId) == 'manager')) &&
+          managerPayrollReadOk(companyId)) ||
+        resource.data.employeeId == ownEmployeeId();
     }
 
     /** Správa mezd (zálohy, dluhy, schvalování výplat) — ne zaměstnanec ani manažer. */
@@ -1305,7 +1317,7 @@ service cloud.firestore {
        */
       match /daily_work_reports/{reportId} {
         allow read: if signedIn() && sameCompany(companyId) &&
-          payrollRecordReadOk(companyId, resource.data.employeeId);
+          payrollRecordReadOk(companyId);
         allow write: if false;
       }
 
@@ -1315,7 +1327,7 @@ service cloud.firestore {
        */
       match /employee_day_payouts/{payoutId} {
         allow read: if signedIn() && sameCompany(companyId) &&
-          payrollRecordReadOk(companyId, resource.data.employeeId);
+          payrollRecordReadOk(companyId);
         allow create, update: if signedIn() && sameCompany(companyId) &&
           canManageOrgPayrollFirestore(companyId) &&
           request.resource.data.companyId == companyId &&
@@ -2431,7 +2443,7 @@ service cloud.firestore {
        */
       match /advances/{advanceId} {
         allow read: if signedIn() && sameCompany(companyId) &&
-          payrollRecordReadOk(companyId, resource.data.employeeId);
+          payrollRecordReadOk(companyId);
         allow create: if signedIn() && sameCompany(companyId) &&
           canManageOrgPayrollFirestore(companyId) &&
           request.resource.data.companyId == companyId &&
@@ -2448,7 +2460,7 @@ service cloud.firestore {
        */
       match /payroll_period_payments/{ppId} {
         allow read: if signedIn() && sameCompany(companyId) &&
-          payrollRecordReadOk(companyId, resource.data.employeeId);
+          payrollRecordReadOk(companyId);
         allow create: if signedIn() && sameCompany(companyId) &&
           canManageOrgPayrollFirestore(companyId) &&
           request.resource.data.companyId == companyId &&
@@ -2476,7 +2488,7 @@ service cloud.firestore {
       /** Dluhy zaměstnanců: admin správa, zaměstnanec pouze čtení svého. */
       match /employee_debts/{debtId} {
         allow read: if signedIn() && sameCompany(companyId) &&
-          payrollRecordReadOk(companyId, resource.data.employeeId);
+          payrollRecordReadOk(companyId);
         allow create: if signedIn() && sameCompany(companyId) &&
           canManageOrgPayrollFirestore(companyId) &&
           request.resource.data.companyId == companyId &&
@@ -2505,7 +2517,7 @@ service cloud.firestore {
       /** Splátky dluhů: admin zapisuje/upravuje/mazání, zaměstnanec čte své. */
       match /employee_debt_payments/{paymentId} {
         allow read: if signedIn() && sameCompany(companyId) &&
-          payrollRecordReadOk(companyId, resource.data.employeeId);
+          payrollRecordReadOk(companyId);
         allow create: if signedIn() && sameCompany(companyId) &&
           canManageOrgPayrollFirestore(companyId) &&
           request.resource.data.companyId == companyId &&
@@ -2545,7 +2557,7 @@ service cloud.firestore {
        */
       match /employee_debt_history/{historyId} {
         allow read: if signedIn() && sameCompany(companyId) &&
-          payrollRecordReadOk(companyId, resource.data.employeeId);
+          payrollRecordReadOk(companyId);
         allow create: if signedIn() && sameCompany(companyId) &&
           canManageOrgPayrollFirestore(companyId) &&
           request.resource.data.companyId == companyId &&
@@ -3232,8 +3244,9 @@ service cloud.firestore {
       }
 
       match /{legacyCollection}/{legacyDoc} {
-        allow read: if legacyCollection != 'jobs' && legacyCollectionAllowed(legacyCollection) &&
-          signedIn() && sameCompany(companyId) && isPrivileged();
+        allow read: if !(legacyCollection in ['jobs', 'daily_work_reports']) &&
+          legacyCollectionAllowed(legacyCollection) && signedIn() &&
+          sameCompany(companyId) && isPrivileged();
         allow create: if !(legacyCollection in ['jobs', 'invoices']) &&
           legacyCollectionAllowed(legacyCollection) && signedIn() &&
           sameCompany(companyId) && canPrivilegedWrite();

@@ -52,15 +52,15 @@ function testAccountantReadWriteOthers() {
   assert.equal(assertPayrollMutationAllowed(accWrite).ok, true);
 }
 
-function testManagerDefaultSelfOnly() {
-  const manager = ctx("manager", "write", "mgr-1");
-  assert.equal(canViewOthersPayrollData(manager), false);
-  assert.equal(isSelfPayrollOnlyUser(manager), true);
-  assert.equal(canManageOrganizationPayroll(manager), false);
-  assert.equal(
-    assertPayrollTargetEmployee({ ctx: manager, targetEmployeeId: "other" }).ok,
-    false
-  );
+function testManagerPayrollPermissions() {
+  for (const level of ["read", "write"] as const) {
+    const manager = ctx("manager", level, "mgr-1");
+    assert.equal(canViewOthersPayrollData(manager), true);
+    assert.equal(isSelfPayrollOnlyUser(manager), false);
+    assert.equal(canManageOrganizationPayroll(manager), false);
+    assert.equal(assertPayrollTargetEmployee({ ctx: manager, targetEmployeeId: "other" }).ok, true);
+  }
+  assert.equal(canViewOthersPayrollData(ctx("manager", "none")), false);
 }
 
 function testOwnerWithLaborWrite() {
@@ -87,7 +87,7 @@ function testPayrollTargetEmployeeIsolation() {
 function run() {
   testEmployeeSelfOnlyAndNoMutations();
   testAccountantReadWriteOthers();
-  testManagerDefaultSelfOnly();
+  testManagerPayrollPermissions();
   testOwnerWithLaborWrite();
   testEmployeeLaborWriteStillNoPayrollMutations();
   testPayrollTargetEmployeeIsolation();

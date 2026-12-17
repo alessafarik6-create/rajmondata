@@ -51,13 +51,8 @@ export async function loadPayrollAccessContext(
 /** Smí prohlížet mzdové údaje jiných zaměstnanců (ne vlastní). */
 export function canViewOthersPayrollData(ctx: PayrollAccessContext): boolean {
   const role = normalizeCompanyRole(ctx.role);
-  if (role === "owner" || role === "admin") {
-    return canAccessPortalModule(ctx.permissions, LABOR_MODULE, "read");
-  }
-  if (role === "accountant") {
-    return canAccessPortalModule(ctx.permissions, LABOR_MODULE, "read");
-  }
-  return false;
+  return ["owner", "admin", "accountant", "manager"].includes(role) &&
+    canAccessPortalModule(ctx.permissions, LABOR_MODULE, "read");
 }
 
 /** Smí provádět správu mezd (schvalování, zálohy, dluhy, úpravy výplat). */
