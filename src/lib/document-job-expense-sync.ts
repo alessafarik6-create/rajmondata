@@ -289,6 +289,7 @@ export async function reconcileCompanyDocumentJobExpense(params: {
   }
 
   if (!nextActive) {
+    if (!before) return;
     /** U vydaných / zrcadel se náklady v jobs/.../expenses netvoří — nesmíme přepsat uložené rozdělení. */
     const isReceivedCostDoc =
       after.type === "received" ||
@@ -409,6 +410,7 @@ export async function reconcileCompanyDocumentJobExpense(params: {
     }
   }
 
+  const batch = writeBatch(firestore);
   for (const slice of afterSlices) {
     const { net, vat, gross } = netVatFromGrossSlice(slice.grossCzk);
     if (net <= 0) continue;
@@ -471,13 +473,11 @@ export async function reconcileCompanyDocumentJobExpense(params: {
       "expenses"
     );
     const expRef = doc(expCol);
-    const batch = writeBatch(firestore);
     batch.set(expRef, {
       ...commonExpense,
       createdBy: userId,
       createdAt: serverTimestamp(),
     });
-    await batch.commit();
     rowIdToExpenseId.set(slice.rowId, expRef.id);
   }
 
@@ -511,7 +511,8 @@ export async function reconcileCompanyDocumentJobExpense(params: {
       after as Record<string, unknown>
     );
   }
-  await updateDoc(docRef, docPatch as UpdateData<DocumentData>);
+  batch.update(docRef, docPatch as UpdateData<DocumentData>);
+  await batch.commit();
 }
 
 async function deleteExpenseDocIfExists(

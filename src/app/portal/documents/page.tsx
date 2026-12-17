@@ -1784,6 +1784,7 @@ function DocumentsPageContent() {
 
   const handleAddDocument = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     if (documentsReadOnly) {
       toast({
         variant: "destructive",
@@ -1813,6 +1814,7 @@ function DocumentsPageContent() {
 
     setIsSubmitting(true);
 
+    let savedWithPendingLink: "delivery_note" | "document" | null = null;
     try {
       const amountStr = formData.amount.trim();
       const amountParsed =
@@ -1886,6 +1888,8 @@ function DocumentsPageContent() {
             ...(docAiSearchText ? { aiSearchText: docAiSearchText, ocrText: docAiSearchText } : {}),
           }
         );
+        savedWithPendingLink = "delivery_note";
+        closeAddDocDialog();
         if (user && companyId) {
           void user.getIdToken().then((token) =>
             triggerSearchReindex({
@@ -1927,7 +1931,6 @@ function DocumentsPageContent() {
           });
         }
         toast({ title: "Dodací list uložen" });
-        closeAddDocDialog();
         return;
       }
 
@@ -1941,7 +1944,7 @@ function DocumentsPageContent() {
           });
           return;
         }
-        if (assignmentType !== "job_cost" || !selectedJobId) {
+        if (assignmentForSave !== "job_cost" || !selectedJobId) {
           toast({
             variant: "destructive",
             title: "Pro fotodokumentaci vyberte zakázku",
@@ -2009,6 +2012,7 @@ function DocumentsPageContent() {
           createdBy: user.uid,
           uploadedBy: user.uid,
         });
+        closeAddDocDialog();
 
         logActivitySafe(firestore, companyId, user, profile, {
           actionType: "job.photo_from_documents_page",
@@ -2028,7 +2032,6 @@ function DocumentsPageContent() {
           title: "Fotodokumentace uložena",
           description: `Soubor byl přidán k zakázce „${selectedJob?.name ?? selectedJobId}“. V seznamu dokladů se nezobrazí (bez částky).`,
         });
-        closeAddDocDialog();
         return;
       }
 
@@ -2220,6 +2223,8 @@ function DocumentsPageContent() {
         ...(docAiMeta ?? {}),
         ...(docAiSearchText ? { aiSearchText: docAiSearchText, ocrText: docAiSearchText } : {}),
       });
+      savedWithPendingLink = "document";
+      closeAddDocDialog();
 
       if (user && companyId) {
         void user.getIdToken().then((token) =>
@@ -2348,11 +2353,11 @@ function DocumentsPageContent() {
         lines: [
           newDocType === "received" ? "Přijatý doklad" : "Vydaný doklad",
           `Subjekt: ${formData.entityName.trim()}`,
-          assignmentType === "pending_assignment" ? "Zařazení: čeká na přiřazení" : "",
+          assignmentForSave === "pending_assignment" ? "Zařazení: čeká na přiřazení" : "",
         ].filter(Boolean),
         actionPath: `/portal/documents`,
       });
-      if (assignmentType === "pending_assignment") {
+      if (assignmentForSave === "pending_assignment") {
         void sendModuleEmailNotificationFromBrowser({
           companyId: companyId!,
           module: "documents",
@@ -2372,8 +2377,19 @@ function DocumentsPageContent() {
             : `Záznam ${formData.number} byl úspěšně přidán.`,
         variant: docCurrency === "EUR" && rateUsedFallback ? "default" : undefined,
       });
-      closeAddDocDialog();
     } catch (err) {
+      if (savedWithPendingLink) {
+        console.error("documents: post-save synchronization failed", err);
+        toast({
+          variant: "destructive",
+          title: savedWithPendingLink === "delivery_note" ? "Dodací list uložen" : "Doklad uložen",
+          description:
+            savedWithPendingLink === "delivery_note"
+              ? "Propojení s fakturou se nepodařilo dokončit. Otevřete uložený dodací list a zkontrolujte propojení."
+              : "Synchronizaci se zakázkou se nepodařilo dokončit. Otevřete uložený doklad a zkontrolujte jeho zařazení.",
+        });
+        return;
+      }
       const msg =
         err instanceof Error ? err.message : "Nepodařilo se uložit doklad.";
       toast({
